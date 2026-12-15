@@ -1,10 +1,10 @@
 -- =====================================================================
--- 01 - Tables du mécanisme (BD_LEGACY_SDD_C3.BSPOC)
+-- 01 - Table de paramétrage (BD_LEGACY_SDD_C3.BSPOC)
+-- Une ligne = un flux fichier (stage) à charger dans une table existante.
 -- =====================================================================
 USE DATABASE BD_LEGACY_SDD_C3;
 USE SCHEMA BSPOC;
 
--- Paramétrage : une ligne = un flux fichier à charger
 CREATE TABLE IF NOT EXISTS BD_LEGACY_SDD_C3.BSPOC.META_TABLE_FICHIER (
     NOM_TABLE                    VARCHAR(100),
     PATTERN                      VARCHAR(200),
@@ -22,18 +22,6 @@ CREATE TABLE IF NOT EXISTS BD_LEGACY_SDD_C3.BSPOC.META_TABLE_FICHIER (
     NULL_IF                      BOOLEAN,
     IS_NEW                       BOOLEAN,
     SCHEMA_BD                    VARCHAR(100)
-);
-
--- Journal des exécutions de la procédure
-CREATE TABLE IF NOT EXISTS BD_LEGACY_SDD_C3.BSPOC.META_GEN_LOG (
-    RUN_ID    VARCHAR,
-    DT_RUN    TIMESTAMP_NTZ DEFAULT CURRENT_TIMESTAMP(),
-    NOM_TABLE VARCHAR,
-    TASK_FQN  VARCHAR,
-    ROOT_FQN  VARCHAR,
-    STATUT    VARCHAR,   -- DRY_RUN / CREATED / RESUMED / ERROR
-    MESSAGE   VARCHAR,
-    SCRIPT    VARCHAR
 );
 
 -- =====================================================================
@@ -64,8 +52,5 @@ CREATE TABLE IF NOT EXISTS BD_LEGACY_SDD_C3.BSPOC.META_GEN_LOG (
 --     ('CLIENT', '.*clients_.*\\.csv', 'BD_LEGACY_SDD_C3.BSPOC.STG_CLIENT', 'WH_XXX', 'APPEND', 'CSV', ';',
 --      1, '"', NULL, '0 6 * * * Europe/Paris', TRUE, TRUE, 'BSPOC');
 --
--- e) Générer et activer la task, puis vérifier le chargement
--- CALL BD_LEGACY_SDD_C3.BSPOC.SP_GEN_TASKS_COPIE('BSPOC', 'CLIENT', TRUE);   -- DRY_RUN : relire META_GEN_LOG
--- CALL BD_LEGACY_SDD_C3.BSPOC.SP_GEN_TASKS_COPIE('BSPOC', 'CLIENT', FALSE);  -- création + activation
--- EXECUTE TASK BD_LEGACY_SDD_C3.BSPOC.tsk_copie_CLIENT;                       -- lancer sans attendre le cron
--- SELECT * FROM BD_LEGACY_SDD_C3.BSPOC.CLIENT;
+-- e) Générer le script, le copier, l'exécuter, puis vérifier (voir 04_exemple_utilisation.sql)
+-- CALL BD_LEGACY_SDD_C3.BSPOC.SP_GEN_SCRIPT_TASKS('BSPOC', 'CLIENT');

@@ -1,14 +1,15 @@
 # Mécanisme de chargement automatisé Stage → Tables (Snowflake)
 
-Ce mécanisme génère automatiquement, à partir d'une table de paramétrage, les tasks Snowflake qui chargent des fichiers déposés dans un stage vers des tables existantes de `BD_LEGACY_SDD_C3`. Une ligne de paramétrage décrit un flux ; une procédure transforme cette ligne en task planifiée.
+Ce mécanisme génère automatiquement, à partir d'une table de paramétrage, les tasks Snowflake qui chargent des fichiers déposés dans un stage vers des tables existantes de `BD_LEGACY_SDD_C3`. Une ligne de paramétrage décrit un flux ; une procédure retourne le script SQL de la task correspondante, que l'on copie puis exécute.
 
-> Le SQL de ce dépôt n'a pas été exécuté sur Snowflake à la rédaction. Le premier appel doit se faire en `DRY_RUN`, avec relecture des scripts générés dans `META_GEN_LOG`.
+> Le SQL de ce dépôt n'a pas été exécuté sur Snowflake à la rédaction. Relire le script retourné par `SP_GEN_SCRIPT_TASKS` avant de l'exécuter.
+
 
 ## 1. Objectif et périmètre
 
 On veut charger de nombreux flux fichiers (CSV) sans écrire une task à la main par table. Le comportement de chaque flux (fichiers à lire, mode de chargement, planification) est une donnée, pas du code.
 
-- **Dans le périmètre** : lecture des fichiers d'un stage, `COPY INTO` vers une table existante, choix entre ajout et rechargement complet, création et activation des tasks, journalisation.
+- **Dans le périmètre** : lecture des fichiers d'un stage, `COPY INTO` vers une table existante, choix entre ajout et rechargement complet, génération du script de création et d'activation des tasks.
 - **Hors périmètre** : création des tables cibles et des stages, transformation métier en aval, alimentation du stage, `MERGE` vers une table finale (évolution possible).
 - **Emplacement** : tous les objets du mécanisme sont dans `BD_LEGACY_SDD_C3.BSPOC`. Les tables cibles sont désignées par `SCHEMA_BD` et `NOM_TABLE` dans le paramétrage.
 
@@ -18,30 +19,29 @@ On veut charger de nombreux flux fichiers (CSV) sans écrire une task à la main
 flowchart LR
     INFO["INFORMATION_SCHEMA.COLUMNS<br/>colonnes des tables cibles"] -->|structure| V
     META["META_TABLE_FICHIER<br/>1 ligne = 1 flux"] --> V["V_OME_TSK_COPIE<br/>génère le CREATE TASK"]
-    V --> SP["SP_GEN_TASKS_COPIE<br/>crée, active, journalise"]
-    SP -->|trace| LOG["META_GEN_LOG<br/>journal"]
-    SP -->|CREATE TASK| ROOT["tsk_root_*<br/>planning (cron)"]
+    V --> SP["SP_GEN_SCRIPT_TASKS<br/>retourne le script (texte)"]
+    SP -->|copier, exécuter| USER["Toi<br/>worksheet Snowflake"]
+    USER -->|CREATE TASK| ROOT["tsk_root_*<br/>planning (cron)"]
     ROOT -->|AFTER| TASK["tsk_copie_&lt;NOM_TABLE&gt;<br/>TRUNCATE éventuel + COPY INTO"]
     STAGE["Stage<br/>fichiers CSV"] -->|lit les fichiers| TASK
     TASK -->|COPY INTO| TARGET["Table cible<br/>SCHEMA_BD.NOM_TABLE"]
 ```
 
-La procédure est le seul point d'entrée : elle exécute les scripts de la vue, crée les tasks et écrit son journal. La vue lit les colonnes des tables cibles dans `INFORMATION_SCHEMA`, donc le paramétrage ne les décrit pas.
+La procédure ne crée rien : elle retourne un texte SQL que l'on copie et exécute. La vue lit les colonnes des tables cibles dans `INFORMATION_SCHEMA`, donc le paramétrage ne les décrit pas.
 
 ## 3. Objets du mécanisme
 
 | Objet | Type | Rôle |
 | --- | --- | --- |
 | `META_TABLE_FICHIER` | Table | Paramétrage : une ligne par flux fichier à charger |
-| `META_GEN_LOG` | Table | Journal de chaque exécution de la procédure |
 | `V_OME_TSK_COPIE` | Vue | Construit le `CREATE OR REPLACE TASK` complet de chaque flux |
-| `SP_GEN_TASKS_COPIE` | Procédure | Exécute les scripts de la vue, active les tasks, journalise |
-| `tsk_root_*` | Task | Task racine qui porte la planification (créée une fois) |
+| `SP_GEN_SCRIPT_TASKS` | Procédure | Retourne le script complet (suspension, création, activation), sans rien créer |
+| `tsk_root_*` | Task | Task racine qui porte la planification (créée une fois, à la main) |
 | `tsk_copie_<NOM_TABLE>` | Task générée | Charge les fichiers du stage vers la table ; suffixe `_FULL` en mode `TRUNCATE` |
 | `<SCHEMA_BD>.<NOM_TABLE>` | Table existante | Table cible, lue par la vue pour connaître ses colonnes |
 | `INFORMATION_SCHEMA.COLUMNS` | Vue système | Source de la structure des tables cibles |
 
-Il n'y a pas de table de description des colonnes : la vue lit la structure (noms, ordre, types) directement dans `INFORMATION_SCHEMA.COLUMNS` de `BD_LEGACY_SDD_C3`.
+Il n'y a pas de table de description des colonnes ni de table de journal : la vue lit la structure (noms, ordre, types) dans `INFORMATION_SCHEMA.COLUMNS` de `BD_LEGACY_SDD_C3`.
 
 ## 4. Dictionnaire de `META_TABLE_FICHIER`
 
@@ -121,27 +121,20 @@ END;
 
 ## 7. Fonctionnement de la procédure
 
-`SP_GEN_TASKS_COPIE` ne contient aucune logique métier : elle exécute les scripts de la vue, active les tasks créées et trace le tout. Elle s'exécute avec les droits de l'appelant (`EXECUTE AS CALLER`).
+`SP_GEN_SCRIPT_TASKS` ne fait que lire : elle n'écrit ni task, ni journal, et ne modifie pas `IS_NEW`. Elle s'exécute avec les droits de l'appelant (`EXECUTE AS CALLER`).
 
 | Paramètre | Valeur par défaut | Rôle |
 | --- | --- | --- |
 | `P_SCHEMA_BD` | obligatoire | Schéma des flux à traiter |
-| `P_NOM_TABLE` | `NULL` | Un seul flux ; `NULL` = tous les flux `IS_NEW` du schéma |
-| `P_DRY_RUN` | `TRUE` | `TRUE` : génère et journalise les scripts sans rien créer ; `FALSE` : crée et active |
+| `P_NOM_TABLE` | `NULL` | Un seul flux ; `NULL` = tous les flux `IS_NEW = TRUE` du schéma |
 
-Déroulement d'un appel :
+Elle retourne une cellule de texte en trois blocs :
 
-1. **Identifiant d'exécution.** Un `RUN_ID` unique (UUID) relie toutes les lignes du journal de l'appel.
-2. **Contrôle des tables.** Les flux `IS_NEW` du schéma absents de la vue (table cible introuvable ou sans colonnes) sont journalisés en `ERROR`.
-3. **Boucle de création**, flux par flux :
-    - en `DRY_RUN`, le script est seulement écrit dans le journal (statut `DRY_RUN`) ;
-    - sinon, la task parente est suspendue (obligatoire pour lui ajouter un enfant), le `CREATE OR REPLACE TASK` est exécuté, puis journalisé (statut `CREATED`) ;
-    - une erreur sur un flux est capturée et journalisée (statut `ERROR`, avec le message Snowflake) sans arrêter les autres flux.
-4. **Activation** (hors `DRY_RUN`) : pour une task rattachée à un parent, `SYSTEM$TASK_DEPENDENTS_ENABLE` reprend les enfants, puis le parent est repris ; pour une task autonome, elle est reprise directement. Les lignes passent en `RESUMED`.
-5. **Mise à jour du paramétrage.** Les flux dont la task est `RESUMED` repassent à `IS_NEW = FALSE`.
-6. **Retour.** Une chaîne de synthèse : `RUN_ID`, nombre de flux en succès (`OK`) et en erreur (`KO`), mention `DRY_RUN` le cas échéant.
+1. **Suspendre les tasks parentes** : un `ALTER TASK IF EXISTS <parent> SUSPEND` par parent (obligatoire pour ajouter un enfant).
+2. **Créer les tasks** : le `CREATE OR REPLACE TASK` de chaque flux, précédé d'un commentaire avec le nom de la table.
+3. **Activer les tasks** : `ALTER TASK <task> RESUME` pour les tasks autonomes ; `SYSTEM$TASK_DEPENDENTS_ENABLE` puis `ALTER TASK <parent> RESUME` pour les parents.
 
-La procédure est relançable : un flux en erreur garde `IS_NEW = TRUE` et sera retenté au prochain appel.
+Si aucun flux ne correspond (ou si la table cible est introuvable), elle retourne un message à la place du script. Comme `IS_NEW` n'est pas modifié, les mêmes flux ressortent à chaque appel : passer `IS_NEW` à `FALSE` après déploiement.
 
 ## 8. Hiérarchie des tasks
 
@@ -155,54 +148,63 @@ flowchart TD
 
 - **Rattachement.** `ROOT_TASK` renseigné : la task est créée avec `AFTER <parent>`. Vide : la task est autonome et porte son propre `SCHEDULE` issu de `PLANIFICATION`.
 - **Parallélisme.** Les enfants d'un même parent démarrent ensemble ; chacun charge sa propre table.
-- **Ordre de création.** La procédure suspend le parent, crée les enfants, reprend les enfants (`SYSTEM$TASK_DEPENDENTS_ENABLE`), puis reprend le parent. Snowflake interdit d'ajouter un enfant à une racine active.
+- **Ordre de création.** Le script généré suspend le parent, crée les enfants, reprend les enfants (`SYSTEM$TASK_DEPENDENTS_ENABLE`), puis reprend le parent. Snowflake interdit d'ajouter un enfant à une racine active.
 - **Racine.** Elle n'est pas générée : elle se crée une fois à la main, avec le warehouse et le cron voulus.
 
-## 9. Mode opératoire
+## 9. Mise en place pas à pas
 
-Voir [`sql/04_exemple_utilisation.sql`](../sql/04_exemple_utilisation.sql). Ordre de déploiement : `01_tables.sql`, `02_vue_v_ome_tsk_copie.sql`, `03_procedure_sp_gen_tasks_copie.sql`.
+Voir [`sql/04_exemple_utilisation.sql`](../sql/04_exemple_utilisation.sql). `WH_XXX`, `STG_XXX` et `MA_TABLE` sont des exemples à remplacer.
 
-1. **Prérequis (une seule fois)** : créer la task racine qui porte le planning.
-2. **Déclarer le flux** : une ligne dans `META_TABLE_FICHIER`, avec `IS_NEW = TRUE`.
-3. **Vérifier sans rien créer** : `CALL SP_GEN_TASKS_COPIE('BSPOC', NULL, TRUE)`, puis relire `META_GEN_LOG`.
-4. **Créer et activer** : `CALL SP_GEN_TASKS_COPIE('BSPOC', NULL, FALSE)`.
+1. **Créer les objets** : exécuter `sql/01_tables.sql`, `sql/02_vue_v_ome_tsk_copie.sql`, `sql/03_procedure_sp_gen_script_tasks.sql`.
+2. **Créer la task racine** (une seule fois) : elle porte le warehouse et le cron.
+3. **Déclarer le flux** : une ligne dans `META_TABLE_FICHIER`, avec `IS_NEW = TRUE`.
+4. **Générer le script** : `CALL SP_GEN_SCRIPT_TASKS('BSPOC')` (ou avec un nom de table).
+5. **Copier et exécuter** : cliquer sur la cellule du résultat, copier, coller dans un worksheet, relire, exécuter.
+6. **Marquer le flux déployé** (facultatif) : `UPDATE META_TABLE_FICHIER SET IS_NEW = FALSE WHERE NOM_TABLE = ...`.
+7. **Tester** : `EXECUTE TASK tsk_copie_<NOM_TABLE>` (suffixe `_FULL` en mode `TRUNCATE`).
+8. **Vérifier** : `TASK_HISTORY`, `COPY_HISTORY` et `SELECT` sur la table (voir section 10).
 
 | Besoin | Action |
 | --- | --- |
-| Modifier un flux (pattern, mode, séparateur...) | Mettre à jour la ligne, remettre `IS_NEW = TRUE`, relancer la procédure |
-| Traiter un seul flux | Passer `P_NOM_TABLE`, par exemple `SP_GEN_TASKS_COPIE('BSPOC', 'MA_TABLE', FALSE)` |
-| Ajouter une colonne à la table cible | La modifier dans Snowflake, remettre `IS_NEW = TRUE`, relancer : la liste des colonnes est relue |
-| Un flux est en `ERROR` | Lire `MESSAGE` dans `META_GEN_LOG`, corriger, relancer : `IS_NEW` est resté à `TRUE` |
+| Modifier un flux (pattern, mode, séparateur...) | Mettre à jour la ligne, remettre `IS_NEW = TRUE`, refaire les étapes 4 et 5 |
+| Traiter un seul flux | Passer `P_NOM_TABLE`, par exemple `SP_GEN_SCRIPT_TASKS('BSPOC', 'MA_TABLE')` |
+| Ajouter une colonne à la table cible | La modifier dans Snowflake, remettre `IS_NEW = TRUE`, refaire les étapes 4 et 5 : la liste des colonnes est relue |
+| La procédure retourne un message au lieu d'un script | Vérifier `IS_NEW = TRUE`, le `SCHEMA_BD`, et que la table cible existe |
 
-## 10. Journal et supervision
+## 10. Supervision
 
-`META_GEN_LOG` reçoit une ligne par flux et par appel de la procédure.
+Il n'y a pas de journal propre au mécanisme : on s'appuie sur l'historique natif de Snowflake.
 
-| Colonne | Contenu |
-| --- | --- |
-| `RUN_ID` | Identifiant de l'appel (UUID), retourné par la procédure |
-| `DT_RUN` | Date et heure de la ligne |
-| `NOM_TABLE` | Flux concerné |
-| `TASK_FQN`, `ROOT_FQN` | Task créée et task parente, noms complets |
-| `STATUT` | `DRY_RUN`, `CREATED`, `RESUMED` ou `ERROR` |
-| `MESSAGE` | Message d'erreur Snowflake en cas d'`ERROR` |
-| `SCRIPT` | Script `CREATE TASK` généré |
+```sql
+-- Exécutions de la task
+SELECT NAME, STATE, ERROR_MESSAGE, SCHEDULED_TIME, COMPLETED_TIME
+FROM TABLE(BD_LEGACY_SDD_C3.INFORMATION_SCHEMA.TASK_HISTORY(TASK_NAME => 'TSK_COPIE_MA_TABLE_FULL'))
+ORDER BY SCHEDULED_TIME DESC;
 
-Pour suivre les chargements eux-mêmes : `INFORMATION_SCHEMA.TASK_HISTORY` (statut et erreur de chaque exécution de task) et `INFORMATION_SCHEMA.COPY_HISTORY` (fichiers chargés, lignes, erreurs par table). La colonne `NOM_FICHIER` de chaque table cible donne le fichier d'origine d'une ligne ; `DT_INSERT` la date de chargement.
+-- Fichiers chargés par table
+SELECT FILE_NAME, STATUS, ROW_COUNT, FIRST_ERROR_MESSAGE
+FROM TABLE(BD_LEGACY_SDD_C3.INFORMATION_SCHEMA.COPY_HISTORY(
+        TABLE_NAME => 'BSPOC.MA_TABLE', START_TIME => DATEADD(hour, -24, CURRENT_TIMESTAMP())));
+```
+
+La colonne `NOM_FICHIER` de chaque table cible donne le fichier d'origine d'une ligne ; `DT_INSERT` la date de chargement.
 
 ## 11. Prérequis et droits
 
+La procédure ne fait que lire. Les droits ci-dessous concernent le rôle qui exécute le script copié, puis les tasks.
+
 | Objet | Droit nécessaire | Pourquoi |
 | --- | --- | --- |
+| `META_TABLE_FICHIER`, vue, procédure | `SELECT` / `USAGE` | Générer le script |
+| `INFORMATION_SCHEMA` de la base | Lecture | Lire les colonnes des tables cibles |
 | Schéma de chaque table cible | `CREATE TASK` | Créer les tasks dans le schéma de la table |
-| Compte | `EXECUTE TASK` | Activer (`RESUME`) les tasks |
+| Compte | `EXECUTE TASK` | Activer (`RESUME`) et lancer les tasks |
 | Task parente | `OPERATE` ou `OWNERSHIP` | La suspendre puis la reprendre |
 | Table cible | `INSERT` (et `TRUNCATE` en mode `TRUNCATE`) | Charger et vider la table |
 | Stage | `USAGE` (lecture) | Lire les fichiers |
 | Warehouse | `USAGE` | Exécuter les tasks |
-| Tables `META_*` et vue | `SELECT`, `INSERT`, `UPDATE` | Lire le paramétrage, écrire le journal, remettre `IS_NEW` à `FALSE` |
 
-Autres prérequis : les tables cibles et les stages existent avant l'appel ; les colonnes de la table cible sont dans l'ordre du fichier, suivies de `NOM_FICHIER` et `DT_INSERT` ; la task racine existe avant de créer ses enfants.
+Autres prérequis : les tables cibles et les stages existent avant l'appel ; les colonnes de la table cible sont dans l'ordre du fichier, suivies de `NOM_FICHIER` et `DT_INSERT` ; la task racine existe avant d'exécuter le script.
 
 ## 12. Limites et évolutions
 
@@ -213,7 +215,8 @@ Autres prérequis : les tables cibles et les stages existent avant l'appel ; les
 - La base `BD_LEGACY_SDD_C3` est fixée en dur dans la vue ; les tables cibles peuvent être dans plusieurs schémas mais pas dans une autre base.
 - `FREQUENCE` et `YESTERDAY` sont réservées mais pas encore exploitées : le `PATTERN` est statique.
 - Le mode `TRUNCATE` n'est pas transactionnel avec le chargement : si le `COPY INTO` échoue après le vidage, la table reste vide jusqu'à la prochaine exécution.
-- Pas de procédure de suppression : un flux désactivé doit voir sa task supprimée à la main (`ALTER TASK ... SUSPEND`, puis `DROP TASK`).
+- Le script est à copier et exécuter à la main ; `IS_NEW` n'est pas mis à jour automatiquement.
+- Pas de génération de script de suppression : un flux retiré doit voir sa task supprimée à la main (`ALTER TASK ... SUSPEND`, puis `DROP TASK`).
 
 **Évolutions possibles**
 
@@ -222,5 +225,5 @@ Autres prérequis : les tables cibles et les stages existent avant l'appel ; les
 | Mode `MERGE` | Charger puis fusionner vers une table finale sur une clé (colonne `IS_PK`) |
 | Dates dans le pattern | Jeton de date dans `PATTERN`, résolu à l'exécution via `FREQUENCE` / `YESTERDAY` |
 | Format de date par flux | Colonne `DATE_FORMAT` dans `META_TABLE_FICHIER`, passée au `FILE_FORMAT` |
-| Suppression de flux | Procédure qui suspend et supprime les tasks d'un flux désactivé |
+| Suppression de flux | Script `SUSPEND` / `DROP TASK` pour les flux retirés |
 | Création de la table cible | Génération depuis `INFER_SCHEMA` sur le stage |
