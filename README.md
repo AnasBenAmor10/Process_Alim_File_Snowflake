@@ -1,6 +1,6 @@
 # Process_Alim_File_Snowflake
 
-Procédure Snowflake qui charge dans des tables une liste de fichiers d'un stage. Airflow détecte les nouveaux fichiers et envoie leur liste ; la procédure retrouve les règles dans une table de paramétrage, exécute les `COPY INTO` et journalise le résultat.
+Procédure Snowflake qui charge dans des tables une liste de fichiers de stages. Airflow détecte les nouveaux fichiers et envoie toute la liste en un seul appel ; la procédure retrouve les règles dans une table de paramétrage, exécute les `COPY INTO` et journalise le résultat.
 
 Tous les objets sont créés dans `BD_LEGACY_SDD_C3.BSPOC`.
 
@@ -17,8 +17,9 @@ Tous les objets sont créés dans `BD_LEGACY_SDD_C3.BSPOC`.
 
 ```sql
 CALL BD_LEGACY_SDD_C3.BSPOC.SP_CHARGER_FICHIERS(
-    'BD_LEGACY_SDD_C3.BSPOC.STG_CLIENT',                 -- un stage par appel
-    ARRAY_CONSTRUCT('clients_20261215.csv'),             -- chemins relatifs au stage
+    ARRAY_CONSTRUCT('@BD_LEGACY_SDD_C3.BSPOC.STG_CLIENT/clients_20261215.csv',     -- toute la liste d'Airflow,
+                    '@BD_LEGACY_SDD_C3.BSPOC.STG_COMMANDE/commandes_20261215.csv'), -- tous stages confondus
+    NULL,                                                -- P_STAGE : facultatif (chemins relatifs)
     FALSE,                                               -- P_DRY_RUN
     TRUE);                                               -- P_ERREUR_SI_KO : exception si un fichier échoue
 ```

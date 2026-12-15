@@ -1,6 +1,6 @@
 # Procédure de chargement de fichiers : architecture et mécanisme
 
-Airflow détecte les nouveaux fichiers d'un stage et en transmet la liste à la procédure `SP_CHARGER_FICHIERS`. La procédure retrouve les règles de chaque fichier dans une table de paramétrage, charge les fichiers dans la table cible et journalise le résultat. Cette documentation couvre la procédure Snowflake ; la partie Airflow est hors périmètre.
+Airflow détecte les nouveaux fichiers et en transmet la liste complète, en un seul appel, à la procédure `SP_CHARGER_FICHIERS`. La procédure retrouve les règles de chaque fichier dans une table de paramétrage, charge les fichiers dans la table cible et journalise le résultat. Cette documentation couvre la procédure Snowflake ; la partie Airflow est hors périmètre.
 
 > Le SQL de ce dépôt n'a pas été exécuté sur Snowflake à la rédaction. Les points à valider en test sont listés en section 10.
 
@@ -10,7 +10,7 @@ Tous les objets sont dans `BD_LEGACY_SDD_C3.BSPOC`.
 
 ```mermaid
 flowchart TD
-    AF["Airflow<br/>liste des nouveaux fichiers d'un stage"] -->|"stage + liste de chemins"| SP["SP_CHARGER_FICHIERS"]
+    AF["Airflow<br/>liste de tous les nouveaux fichiers"] -->|"un seul appel, toute la liste"| SP["SP_CHARGER_FICHIERS"]
     META["META_TABLE_FICHIER<br/>règles : stage, pattern, table, format, mode"] --> SP
     INFO["INFORMATION_SCHEMA.COLUMNS<br/>colonnes des tables cibles"] --> SP
     SP -->|COPY INTO| TGT["Tables cibles"]
@@ -27,23 +27,35 @@ La procédure est indépendante d'Airflow : elle reçoit une liste et rend un r�
 
 ```sql
 CALL BD_LEGACY_SDD_C3.BSPOC.SP_CHARGER_FICHIERS(
-    P_STAGE        => 'BD_LEGACY_SDD_C3.BSPOC.STG_CLIENT',
-    P_FICHIERS     => ARRAY_CONSTRUCT('clients_20261215.csv'),
+    P_FICHIERS     => ARRAY_CONSTRUCT('@BD_LEGACY_SDD_C3.BSPOC.STG_CLIENT/clients_20261215.csv',
+                                      '@BD_LEGACY_SDD_C3.BSPOC.STG_COMMANDE/commandes_20261215.csv'),
     P_DRY_RUN      => FALSE,   -- TRUE : indique ce qui serait chargé, sans rien charger
     P_ERREUR_SI_KO => TRUE);   -- TRUE : exception si au moins un fichier échoue
 ```
 
+**Un seul appel pour toute la liste d'Airflow**, tous stages confondus : tous les fichiers d'un lot sont traités ensemble.
+
 | Paramètre | Rôle |
 | --- | --- |
-| `P_STAGE` | Stage source, nom complet. **Un seul stage par appel.** |
-| `P_FICHIERS` | `ARRAY` de chemins **relatifs au stage** (par exemple `inbox/clients_20261215.csv`). Depuis Airflow : `PARSE_JSON('[...]')::ARRAY`. |
+| `P_FICHIERS` | `ARRAY` : la liste complète renvoyée par Airflow. Chaque élément porte son stage (voir ci-dessous). Depuis Airflow : `PARSE_JSON('[...]')::ARRAY`. |
+| `P_STAGE` | Facultatif. Stage par défaut pour les éléments donnés en chemin relatif. |
 | `P_DRY_RUN` | Simulation : rapprochement fichier → règle et journalisation (`A_CHARGER`), aucun chargement. |
 | `P_ERREUR_SI_KO` | Si vrai et si le run est `PARTIEL` ou `KO`, la procédure lève l'exception `-20001` après avoir tout journalisé, donc la tâche Airflow passe en échec. |
+
+Formes acceptées pour chaque élément de `P_FICHIERS` :
+
+| Forme | Exemple |
+| --- | --- |
+| Chemin complet (recommandé) | `'@BD_LEGACY_SDD_C3.BSPOC.STG_CLIENT/inbox/clients_20261215.csv'` |
+| Objet | `{"stage": "BD_LEGACY_SDD_C3.BSPOC.STG_CLIENT", "fichier": "inbox/clients_20261215.csv"}` |
+| Chemin relatif (avec `P_STAGE`) | `'inbox/clients_20261215.csv'` |
+
+Un élément sans stage exploitable est journalisé `NON_RECONNU`.
 
 **Retour (VARIANT / JSON)** :
 
 ```json
-{"run_id": "…", "statut": "OK", "stage": "…", "dry_run": false,
+{"run_id": "…", "statut": "OK", "stages": "STAGE_A, STAGE_B", "dry_run": false,
  "nb_fichiers_recus": 3, "nb_charges": 3, "nb_deja_charges": 0,
  "nb_erreurs": 0, "nb_non_reconnus": 0, "nb_ambigus": 0, "total_lignes": 1250}
 ```
@@ -62,7 +74,7 @@ Une ligne = une règle qui relie des fichiers d'un stage à une table cible.
 
 | Colonne | Rôle |
 | --- | --- |
-| `NOM_STAGE` | Stage de la règle (doit égaler `P_STAGE`) |
+| `NOM_STAGE` | Stage de la règle (doit être le stage du fichier reçu) |
 | `PATTERN` | Expression régulière du chemin relatif au stage, correspondance complète (par exemple `.*clients_.*\.csv`) |
 | `SCHEMA_BD`, `NOM_TABLE` | Table cible. Les colonnes sont lues dans `INFORMATION_SCHEMA`, dans l'ordre de la table |
 | `MODE_CHARGEMENT` | `TRUNCATE` (défaut, remplacement atomique) ou `APPEND` |
@@ -104,12 +116,12 @@ La vue `V_FICHIERS_CHARGES` liste les fichiers `CHARGE`, `CHARGE_PARTIEL` ou `DE
 
 ## 5. Déroulement d'un appel
 
-1. **Validation.** Stage non vide et bien formé, sinon exception `-20002`. Création de la ligne `LOG_RUN` (`EN_COURS`).
-2. **Liste reçue.** Dédoublonnée, nettoyée (espaces, `/` initial).
-3. **Rapprochement fichier → règle.** Un fichier correspond à une règle si le stage est le même et si `REGEXP_LIKE(fichier, PATTERN)`, pour les règles `ACTIF`.
+1. **Validation.** Liste non nulle, sinon exception `-20002`. Création de la ligne `LOG_RUN` (`EN_COURS`).
+2. **Liste reçue.** Chaque élément est décomposé en (stage, fichier), puis dédoublonné et nettoyé (espaces, `/` initial). Les fichiers de tous les stages sont traités dans le même run.
+3. **Rapprochement fichier → règle.** Un fichier correspond à une règle si son stage est celui de la règle et si `REGEXP_LIKE(fichier, PATTERN)`, pour les règles `ACTIF`.
    - 0 règle : `NON_RECONNU`, non chargé.
    - plus d'une règle : `AMBIGU`, non chargé (jamais chargé dans deux tables).
-4. **Regroupement par table cible**, puis par règle (pattern + format).
+4. **Regroupement par table cible**, puis par règle (stage + pattern + format).
 5. **Pour chaque table cible**, en isolation (une erreur sur une table n'arrête pas les autres) :
    - les colonnes sont lues dans `INFORMATION_SCHEMA` (table absente : tous ses fichiers en `ERREUR`) ;
    - **mode `TRUNCATE`** : création d'une copie vide `<table>_STG_<run>` (`CREATE TABLE ... LIKE ... COPY GRANTS`), chargement dedans ;
@@ -174,7 +186,7 @@ Prérequis sur les tables cibles : colonnes dans l'ordre du fichier, suivies de 
 
 ## 11. Limites et évolutions
 
-- Un seul stage par appel ; une table qui reçoit des fichiers de deux règles doit avoir le même `MODE_CHARGEMENT` pour ces règles.
+- Une table qui reçoit des fichiers de plusieurs règles doit avoir le même `MODE_CHARGEMENT` pour ces règles.
 - Le chargement se fait table par table (séquentiel) sur le warehouse de l'appelant.
 - Les colonnes sont lues par position ; les formats de date sont ceux par défaut de Snowflake (une colonne `DATE_FORMAT` dans le paramétrage serait la suite logique).
 - Évolutions possibles : mode `MERGE` vers une table finale, archivage ou suppression des fichiers du stage après chargement, alerte par email sur statut `KO`.

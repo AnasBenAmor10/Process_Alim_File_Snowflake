@@ -1,7 +1,11 @@
 -- =====================================================================
 -- 02 - SP_CHARGER_FICHIERS : charge une liste de fichiers d'un stage
 --
--- Entrée  : P_STAGE (un stage par appel), P_FICHIERS (ARRAY de chemins relatifs au stage)
+-- Entrée  : P_FICHIERS = la liste complète renvoyée par Airflow, en UN seul appel
+--           (tous stages confondus). Chaque élément du tableau peut être :
+--             - un chemin complet  '@BD.SCHEMA.STAGE/chemin/fichier.csv'
+--             - un objet           {"stage": "BD.SCHEMA.STAGE", "fichier": "chemin/fichier.csv"}
+--             - un chemin relatif  'chemin/fichier.csv'  (utilise alors P_STAGE, facultatif)
 -- Étapes  : 1. rapprochement fichier -> règle (META_TABLE_FICHIER)
 --           2. regroupement par table cible
 --           3. chargement : TRUNCATE (via table temporaire + SWAP) ou APPEND
@@ -12,8 +16,8 @@
 --                   NON_RECONNU, AMBIGU, A_CHARGER (DRY_RUN)
 -- =====================================================================
 CREATE OR REPLACE PROCEDURE BD_LEGACY_SDD_C3.BSPOC.SP_CHARGER_FICHIERS(
-    P_STAGE        VARCHAR,
     P_FICHIERS     ARRAY,
+    P_STAGE        VARCHAR DEFAULT NULL,   -- stage par défaut pour les chemins relatifs (facultatif)
     P_DRY_RUN      BOOLEAN DEFAULT FALSE,
     P_ERREUR_SI_KO BOOLEAN DEFAULT TRUE
 )
@@ -24,13 +28,14 @@ AS
 $$
 DECLARE
     e_ko     EXCEPTION (-20001, 'SP_CHARGER_FICHIERS : au moins un fichier en échec. Voir BSPOC.LOG_RUN et BSPOC.LOG_FICHIER (dernier RUN_ID pour ce stage).');
-    e_param  EXCEPTION (-20002, 'SP_CHARGER_FICHIERS : parametres invalides (stage vide ou invalide).');
+    e_param  EXCEPTION (-20002, 'SP_CHARGER_FICHIERS : parametres invalides (liste de fichiers absente).');
     e_table  EXCEPTION (-20003, 'Table cible introuvable ou sans colonne dans INFORMATION_SCHEMA.');
     e_config EXCEPTION (-20004, 'Configuration invalide : modes de chargement differents ou mode inconnu pour cette table.');
 
     v_run        VARCHAR DEFAULT UUID_STRING();
     v_suffixe    VARCHAR;
     v_stage      VARCHAR;
+    v_stages     VARCHAR;
     v_statut     VARCHAR;
     v_sql        VARCHAR;
     v_err        VARCHAR;
@@ -63,26 +68,44 @@ DECLARE
 BEGIN
     ALTER SESSION SET TIMEZONE = 'Europe/Paris';
 
-    v_stage   := LTRIM(TRIM(P_STAGE), '@');
+    v_stage   := UPPER(LTRIM(TRIM(COALESCE(P_STAGE, '')), '@'));   -- stage par défaut, facultatif
     v_suffixe := UPPER(LEFT(REPLACE(v_run, '-', ''), 8));
-    IF (v_stage = '' OR NOT REGEXP_LIKE(v_stage, '^[A-Za-z0-9_.$"]+$')) THEN
+    IF (P_FICHIERS IS NULL) THEN
         RAISE e_param;
     END IF;
 
-    INSERT INTO BD_LEGACY_SDD_C3.BSPOC.LOG_RUN (RUN_ID, DT_DEBUT, STAGE, DRY_RUN, STATUT)
-    SELECT :v_run, CURRENT_TIMESTAMP(), :v_stage, :P_DRY_RUN, 'EN_COURS';
+    INSERT INTO BD_LEGACY_SDD_C3.BSPOC.LOG_RUN (RUN_ID, DT_DEBUT, DRY_RUN, STATUT)
+    SELECT :v_run, CURRENT_TIMESTAMP(), :P_DRY_RUN, 'EN_COURS';
 
-    -- 1) Liste reçue (dédoublonnée)
+    -- 1) Liste reçue : on en tire (stage, fichier), dédoublonné
+    --    Stage absent ou invalide => STAGE NULL => le fichier sera NON_RECONNU
     CREATE OR REPLACE TEMPORARY TABLE TMP_FICHIERS AS
-        SELECT DISTINCT LTRIM(TRIM(f.VALUE::VARCHAR), '/') AS NOM_FICHIER
-        FROM TABLE(FLATTEN(INPUT => :P_FICHIERS)) f
-        WHERE f.VALUE IS NOT NULL AND TRIM(f.VALUE::VARCHAR) <> '';
+        WITH L AS (
+            SELECT TRIM(f.VALUE::VARCHAR) AS CHEMIN, IS_OBJECT(f.VALUE) AS EST_OBJ, f.VALUE AS V
+            FROM TABLE(FLATTEN(INPUT => :P_FICHIERS)) f
+            WHERE f.VALUE IS NOT NULL
+        ),
+        P AS (
+            SELECT
+                CASE WHEN EST_OBJ THEN UPPER(LTRIM(TRIM(V:stage::VARCHAR), '@'))
+                     WHEN CHEMIN LIKE '@%' THEN UPPER(SPLIT_PART(LTRIM(CHEMIN, '@'), '/', 1))
+                     ELSE NULLIF(:v_stage, '') END AS S,
+                LTRIM(CASE WHEN EST_OBJ THEN TRIM(COALESCE(V:fichier::VARCHAR, V:file::VARCHAR, V:path::VARCHAR))
+                           WHEN CHEMIN LIKE '@%' THEN SUBSTR(LTRIM(CHEMIN, '@'),
+                                                             LENGTH(SPLIT_PART(LTRIM(CHEMIN, '@'), '/', 1)) + 2)
+                           ELSE CHEMIN END, '/') AS NOM_FICHIER
+            FROM L
+        )
+        SELECT DISTINCT IFF(REGEXP_LIKE(S, '^[A-Za-z0-9_.$"]+$'), S, NULL) AS STAGE, NOM_FICHIER
+        FROM P
+        WHERE NOM_FICHIER IS NOT NULL AND NOM_FICHIER <> '';
     SELECT COUNT(*) INTO :v_nb_recus FROM TMP_FICHIERS;
+    SELECT LISTAGG(DISTINCT STAGE, ', ') INTO :v_stages FROM TMP_FICHIERS;
 
     -- 2) Rapprochement fichier -> règle (stage + regex sur le chemin relatif)
     CREATE OR REPLACE TEMPORARY TABLE TMP_MATCH AS
-        SELECT t.NOM_FICHIER,
-               COUNT(r.NOM_TABLE) OVER (PARTITION BY t.NOM_FICHIER) AS NB_REGLES,
+        SELECT t.STAGE, t.NOM_FICHIER,
+               COUNT(r.NOM_TABLE) OVER (PARTITION BY t.STAGE, t.NOM_FICHIER) AS NB_REGLES,
                UPPER(r.SCHEMA_BD)                                   AS SCHEMA_BD,
                UPPER(r.NOM_TABLE)                                   AS NOM_TABLE,
                r."PATTERN"                                          AS PATTERN,
@@ -95,34 +118,35 @@ BEGIN
         FROM TMP_FICHIERS t
         LEFT JOIN BD_LEGACY_SDD_C3.BSPOC.META_TABLE_FICHIER r
                ON COALESCE(r.ACTIF, TRUE) = TRUE
-              AND UPPER(LTRIM(r.NOM_STAGE, '@')) = UPPER(:v_stage)
+              AND UPPER(LTRIM(r.NOM_STAGE, '@')) = t.STAGE
               AND REGEXP_LIKE(t.NOM_FICHIER, r."PATTERN");
 
     -- Fichiers sans règle, ou avec plusieurs règles : refusés
     INSERT INTO BD_LEGACY_SDD_C3.BSPOC.LOG_FICHIER
         (RUN_ID, STAGE, NOM_FICHIER, STATUT, MESSAGE, DT_DEBUT, DT_FIN)
-    SELECT :v_run, :v_stage, NOM_FICHIER,
+    SELECT :v_run, STAGE, NOM_FICHIER,
            IFF(MAX(NB_REGLES) = 0, 'NON_RECONNU', 'AMBIGU'),
            IFF(MAX(NB_REGLES) = 0,
-               'Aucune regle active ne correspond a ce fichier',
+               IFF(STAGE IS NULL, 'Stage non precise ou invalide',
+                   'Aucune regle active ne correspond a ce fichier'),
                'Plusieurs regles correspondent : ' || LISTAGG(SCHEMA_BD || '.' || NOM_TABLE, ', ')),
            CURRENT_TIMESTAMP(), CURRENT_TIMESTAMP()
     FROM TMP_MATCH
     WHERE NB_REGLES <> 1
-    GROUP BY NOM_FICHIER;
+    GROUP BY STAGE, NOM_FICHIER;
 
     IF (P_DRY_RUN) THEN
         -- DRY_RUN : on indique seulement ce qui serait chargé
         INSERT INTO BD_LEGACY_SDD_C3.BSPOC.LOG_FICHIER
             (RUN_ID, STAGE, NOM_FICHIER, TABLE_CIBLE, PATTERN, STATUT, MESSAGE, DT_DEBUT, DT_FIN)
-        SELECT :v_run, :v_stage, NOM_FICHIER,
+        SELECT :v_run, STAGE, NOM_FICHIER,
                'BD_LEGACY_SDD_C3.' || SCHEMA_BD || '.' || NOM_TABLE, PATTERN, 'A_CHARGER',
                'Mode ' || MODE_CH, CURRENT_TIMESTAMP(), CURRENT_TIMESTAMP()
         FROM TMP_MATCH
         WHERE NB_REGLES = 1;
     ELSE
         CREATE OR REPLACE TEMPORARY TABLE TMP_RES (
-            NOM_FICHIER VARCHAR, PATTERN VARCHAR, STATUT VARCHAR,
+            STAGE VARCHAR, NOM_FICHIER VARCHAR, PATTERN VARCHAR, STATUT VARCHAR,
             LIGNES_PARSEES NUMBER, LIGNES_CHARGEES NUMBER, LIGNES_ERREUR NUMBER,
             PREMIERE_ERREUR VARCHAR, QUERY_ID VARCHAR, MESSAGE VARCHAR);
         CREATE OR REPLACE TEMPORARY TABLE TMP_COPY (
@@ -181,11 +205,11 @@ BEGIN
                 END IF;
 
                 -- Une règle (pattern + format) à la fois, par paquets de 1000 fichiers
-                rs_r := (SELECT PATTERN, TYPE_FICHIER, SEPARATEUR, SKIP_HEADER, ENCLOSED, NULL_IF, ON_ERR,
+                rs_r := (SELECT STAGE, PATTERN, TYPE_FICHIER, SEPARATEUR, SKIP_HEADER, ENCLOSED, NULL_IF, ON_ERR,
                                 ARRAY_AGG(NOM_FICHIER) AS FICHIERS
                          FROM TMP_MATCH
                          WHERE NB_REGLES = 1 AND SCHEMA_BD = :v_schema AND NOM_TABLE = :v_table
-                         GROUP BY PATTERN, TYPE_FICHIER, SEPARATEUR, SKIP_HEADER, ENCLOSED, NULL_IF, ON_ERR);
+                         GROUP BY STAGE, PATTERN, TYPE_FICHIER, SEPARATEUR, SKIP_HEADER, ENCLOSED, NULL_IF, ON_ERR);
 
                 FOR g IN rs_r DO
                     v_files_arr := g.FICHIERS;
@@ -210,7 +234,7 @@ BEGIN
                         v_sql := 'COPY INTO ' || v_target || ' (' || v_cols_into || ', NOM_FICHIER, DT_INSERT) FROM ('
                               || 'SELECT ' || v_cols_sel
                               || ', REGEXP_SUBSTR(METADATA$FILENAME, ''[^/]+$'') AS NOM_FICHIER, CURRENT_TIMESTAMP() AS DT_INSERT '
-                              || 'FROM @' || v_stage || ' t) FILES = (' || v_files_list || ') '
+                              || 'FROM @' || g.STAGE || ' t) FILES = (' || v_files_list || ') '
                               || 'FILE_FORMAT = (' || v_ff || ') ON_ERROR = ' || g.ON_ERR;
 
                         BEGIN
@@ -229,9 +253,9 @@ BEGIN
                             END;
 
                             INSERT INTO TMP_RES
-                                (NOM_FICHIER, PATTERN, STATUT, LIGNES_PARSEES, LIGNES_CHARGEES, LIGNES_ERREUR,
+                                (STAGE, NOM_FICHIER, PATTERN, STATUT, LIGNES_PARSEES, LIGNES_CHARGEES, LIGNES_ERREUR,
                                  PREMIERE_ERREUR, QUERY_ID, MESSAGE)
-                            SELECT f.VALUE::VARCHAR, :g.PATTERN,
+                            SELECT :g.STAGE, f.VALUE::VARCHAR, :g.PATTERN,
                                    CASE WHEN c.FILE IS NULL            THEN IFF(:v_full, 'ERREUR', 'DEJA_CHARGE')
                                         WHEN c.STATUT = 'LOADED'           THEN 'CHARGE'
                                         WHEN c.STATUT = 'PARTIALLY_LOADED' THEN 'CHARGE_PARTIEL'
@@ -248,8 +272,8 @@ BEGIN
                             WHEN OTHER THEN
                                 v_err := SQLERRM;
                                 INSERT INTO TMP_RES
-                                    (NOM_FICHIER, PATTERN, STATUT, LIGNES_PARSEES, LIGNES_CHARGEES, LIGNES_ERREUR, MESSAGE)
-                                SELECT f.VALUE::VARCHAR, :g.PATTERN, 'ERREUR', 0, 0, 0, :v_err
+                                    (STAGE, NOM_FICHIER, PATTERN, STATUT, LIGNES_PARSEES, LIGNES_CHARGEES, LIGNES_ERREUR, MESSAGE)
+                                SELECT :g.STAGE, f.VALUE::VARCHAR, :g.PATTERN, 'ERREUR', 0, 0, 0, :v_err
                                 FROM TABLE(FLATTEN(INPUT => ARRAY_SLICE(:v_files_arr, :v_off, :v_off + 1000))) f;
                         END;
 
@@ -282,8 +306,8 @@ BEGIN
                         EXECUTE IMMEDIATE :v_sql;
                     END IF;
                     TRUNCATE TABLE TMP_RES;
-                    INSERT INTO TMP_RES (NOM_FICHIER, PATTERN, STATUT, LIGNES_PARSEES, LIGNES_CHARGEES, LIGNES_ERREUR, MESSAGE)
-                    SELECT NOM_FICHIER, PATTERN, 'ERREUR', 0, 0, 0, :v_err
+                    INSERT INTO TMP_RES (STAGE, NOM_FICHIER, PATTERN, STATUT, LIGNES_PARSEES, LIGNES_CHARGEES, LIGNES_ERREUR, MESSAGE)
+                    SELECT STAGE, NOM_FICHIER, PATTERN, 'ERREUR', 0, 0, 0, :v_err
                     FROM TMP_MATCH
                     WHERE NB_REGLES = 1 AND SCHEMA_BD = :v_schema AND NOM_TABLE = :v_table;
             END;
@@ -291,7 +315,7 @@ BEGIN
             INSERT INTO BD_LEGACY_SDD_C3.BSPOC.LOG_FICHIER
                 (RUN_ID, STAGE, NOM_FICHIER, TABLE_CIBLE, PATTERN, STATUT, LIGNES_PARSEES, LIGNES_CHARGEES,
                  LIGNES_ERREUR, PREMIERE_ERREUR, QUERY_ID, MESSAGE, DT_DEBUT, DT_FIN)
-            SELECT :v_run, :v_stage, NOM_FICHIER, :v_tbl, PATTERN, STATUT, LIGNES_PARSEES, LIGNES_CHARGEES,
+            SELECT :v_run, STAGE, NOM_FICHIER, :v_tbl, PATTERN, STATUT, LIGNES_PARSEES, LIGNES_CHARGEES,
                    LIGNES_ERREUR, PREMIERE_ERREUR, QUERY_ID, MESSAGE, :v_t0, CURRENT_TIMESTAMP()
             FROM TMP_RES;
         END FOR;
@@ -319,7 +343,7 @@ BEGIN
     END IF;
 
     UPDATE BD_LEGACY_SDD_C3.BSPOC.LOG_RUN
-       SET DT_FIN = CURRENT_TIMESTAMP(), NB_FICHIERS_RECUS = :v_nb_recus, NB_CHARGES = :v_nb_ok,
+       SET DT_FIN = CURRENT_TIMESTAMP(), STAGE = :v_stages, NB_FICHIERS_RECUS = :v_nb_recus, NB_CHARGES = :v_nb_ok,
            NB_DEJA_CHARGES = :v_nb_deja, NB_ERREURS = :v_nb_ko, NB_NON_RECONNUS = :v_nb_nr,
            NB_AMBIGUS = :v_nb_amb, TOTAL_LIGNES = :v_total, STATUT = :v_statut
      WHERE RUN_ID = :v_run;
@@ -330,7 +354,7 @@ BEGIN
     END IF;
 
     RETURN OBJECT_CONSTRUCT(
-        'run_id', v_run, 'statut', v_statut, 'stage', v_stage, 'dry_run', P_DRY_RUN,
+        'run_id', v_run, 'statut', v_statut, 'stages', v_stages, 'dry_run', P_DRY_RUN,
         'nb_fichiers_recus', v_nb_recus, 'nb_charges', v_nb_ok, 'nb_deja_charges', v_nb_deja,
         'nb_erreurs', v_nb_ko, 'nb_non_reconnus', v_nb_nr, 'nb_ambigus', v_nb_amb,
         'total_lignes', v_total);

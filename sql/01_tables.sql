@@ -43,7 +43,7 @@ CREATE TABLE IF NOT EXISTS BD_LEGACY_SDD_C3.BSPOC.LOG_RUN (
     RUN_ID             VARCHAR,
     DT_DEBUT           TIMESTAMP_NTZ,
     DT_FIN             TIMESTAMP_NTZ,
-    STAGE              VARCHAR,
+    STAGE              VARCHAR,   -- stages des fichiers reçus (liste séparée par des virgules)
     DRY_RUN            BOOLEAN,
     NB_FICHIERS_RECUS  NUMBER,
     NB_CHARGES         NUMBER,   -- chargés (ou à charger en DRY_RUN)
