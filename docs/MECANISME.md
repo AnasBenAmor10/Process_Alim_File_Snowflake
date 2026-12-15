@@ -1,229 +1,180 @@
-# Mécanisme de chargement automatisé Stage → Tables (Snowflake)
+# Procédure de chargement de fichiers : architecture et mécanisme
 
-Ce mécanisme génère automatiquement, à partir d'une table de paramétrage, les tasks Snowflake qui chargent des fichiers déposés dans un stage vers des tables existantes de `BD_LEGACY_SDD_C3`. Une ligne de paramétrage décrit un flux ; une procédure retourne le script SQL de la task correspondante, que l'on copie puis exécute.
+Airflow détecte les nouveaux fichiers d'un stage et en transmet la liste à la procédure `SP_CHARGER_FICHIERS`. La procédure retrouve les règles de chaque fichier dans une table de paramétrage, charge les fichiers dans la table cible et journalise le résultat. Cette documentation couvre la procédure Snowflake ; la partie Airflow est hors périmètre.
 
-> Le SQL de ce dépôt n'a pas été exécuté sur Snowflake à la rédaction. Relire le script retourné par `SP_GEN_SCRIPT_TASKS` avant de l'exécuter.
+> Le SQL de ce dépôt n'a pas été exécuté sur Snowflake à la rédaction. Les points à valider en test sont listés en section 10.
 
+Tous les objets sont dans `BD_LEGACY_SDD_C3.BSPOC`.
 
-## 1. Objectif et périmètre
-
-On veut charger de nombreux flux fichiers (CSV) sans écrire une task à la main par table. Le comportement de chaque flux (fichiers à lire, mode de chargement, planification) est une donnée, pas du code.
-
-- **Dans le périmètre** : lecture des fichiers d'un stage, `COPY INTO` vers une table existante, choix entre ajout et rechargement complet, génération du script de création et d'activation des tasks.
-- **Hors périmètre** : création des tables cibles et des stages, transformation métier en aval, alimentation du stage, `MERGE` vers une table finale (évolution possible).
-- **Emplacement** : tous les objets du mécanisme sont dans `BD_LEGACY_SDD_C3.BSPOC`. Les tables cibles sont désignées par `SCHEMA_BD` et `NOM_TABLE` dans le paramétrage.
-
-## 2. Architecture globale
-
-```mermaid
-flowchart LR
-    INFO["INFORMATION_SCHEMA.COLUMNS<br/>colonnes des tables cibles"] -->|structure| V
-    META["META_TABLE_FICHIER<br/>1 ligne = 1 flux"] --> V["V_OME_TSK_COPIE<br/>génère le CREATE TASK"]
-    V --> SP["SP_GEN_SCRIPT_TASKS<br/>retourne le script (texte)"]
-    SP -->|copier, exécuter| USER["Toi<br/>worksheet Snowflake"]
-    USER -->|CREATE TASK| ROOT["tsk_root_*<br/>planning (cron)"]
-    ROOT -->|AFTER| TASK["tsk_copie_&lt;NOM_TABLE&gt;<br/>TRUNCATE éventuel + COPY INTO"]
-    STAGE["Stage<br/>fichiers CSV"] -->|lit les fichiers| TASK
-    TASK -->|COPY INTO| TARGET["Table cible<br/>SCHEMA_BD.NOM_TABLE"]
-```
-
-La procédure ne crée rien : elle retourne un texte SQL que l'on copie et exécute. La vue lit les colonnes des tables cibles dans `INFORMATION_SCHEMA`, donc le paramétrage ne les décrit pas.
-
-## 3. Objets du mécanisme
-
-| Objet | Type | Rôle |
-| --- | --- | --- |
-| `META_TABLE_FICHIER` | Table | Paramétrage : une ligne par flux fichier à charger |
-| `V_OME_TSK_COPIE` | Vue | Construit le `CREATE OR REPLACE TASK` complet de chaque flux |
-| `SP_GEN_SCRIPT_TASKS` | Procédure | Retourne le script complet (suspension, création, activation), sans rien créer |
-| `tsk_root_*` | Task | Task racine qui porte la planification (créée une fois, à la main) |
-| `tsk_copie_<NOM_TABLE>` | Task générée | Charge les fichiers du stage vers la table ; suffixe `_FULL` en mode `TRUNCATE` |
-| `<SCHEMA_BD>.<NOM_TABLE>` | Table existante | Table cible, lue par la vue pour connaître ses colonnes |
-| `INFORMATION_SCHEMA.COLUMNS` | Vue système | Source de la structure des tables cibles |
-
-Il n'y a pas de table de description des colonnes ni de table de journal : la vue lit la structure (noms, ordre, types) dans `INFORMATION_SCHEMA.COLUMNS` de `BD_LEGACY_SDD_C3`.
-
-## 4. Dictionnaire de `META_TABLE_FICHIER`
-
-Seules les lignes avec `IS_NEW = TRUE` sont traitées par la procédure.
-
-| Colonne | Type | Rôle | Utilisée dans la task |
-| --- | --- | --- | --- |
-| `NOM_TABLE` | VARCHAR(100) | Nom de la table cible (sans préfixe) | Oui, `COPY INTO` et nom de la task |
-| `SCHEMA_BD` | VARCHAR(100) | Schéma de la table cible et de la task | Oui |
-| `PATTERN` | VARCHAR(200) | Expression régulière des fichiers à lire dans le stage | Oui, clause `PATTERN` |
-| `NOM_STAGE` | VARCHAR(200) | Stage source, nom complet (`BD.SCHEMA.STAGE`) | Oui, `FROM @stage` |
-| `MODE_CHARGEMENT` | VARCHAR(100) | `APPEND`, ou `TRUNCATE` / `FULL` pour un rechargement complet | Oui |
-| `TYPE_FICHIER` | VARCHAR(100) | Type de fichier (`CSV`) | Oui, `FILE_FORMAT` |
-| `SEPARATEUR` | VARCHAR(1) | Séparateur de champs | Oui |
-| `SKIP_HEADER` | NUMBER | Nombre de lignes d'en-tête à ignorer (0 si vide) | Oui |
-| `FIELD_OPTIONALLY_ENCLOSED_BY` | VARCHAR(4) | Délimiteur de texte, par exemple `"` (`NONE` si vide) | Oui |
-| `NULL_IF` | BOOLEAN | Si vrai, les chaînes vides deviennent `NULL` | Oui |
-| `WAREHOUSE` | VARCHAR(200) | Warehouse qui exécute la task | Oui |
-| `ROOT_TASK` | VARCHAR(100) | Nom court de la task parente (même schéma) ; vide = task autonome | Oui, `AFTER` ou `SCHEDULE` |
-| `PLANIFICATION` | VARCHAR(50) | Expression cron, utilisée seulement si `ROOT_TASK` est vide | Oui, `SCHEDULE` |
-| `IS_NEW` | BOOLEAN | `TRUE` = flux à (re)générer ; repassé à `FALSE` après activation | Pilote la procédure |
-| `FREQUENCE`, `YESTERDAY` | VARCHAR(1) | Réservées (gestion des dates dans le pattern), non utilisées aujourd'hui | Non |
-
-## 5. Modes de chargement
-
-| Mode | Avant le `COPY INTO` | `FORCE` | Effet |
-| --- | --- | --- | --- |
-| `APPEND` | Rien | `FALSE` | Seuls les fichiers jamais chargés sont lus ; la table s'accumule |
-| `TRUNCATE` ou `FULL` | `TRUNCATE TABLE` sur la table cible | `TRUE` | Tous les fichiers du pattern sont relus ; la table est remplacée |
-
-Snowflake mémorise les fichiers déjà chargés dans une table pendant 64 jours. Avec `FORCE = FALSE`, un fichier déjà chargé n'est pas rechargé : c'est ce qu'il faut en `APPEND`. Avec `FORCE = TRUE`, tous les fichiers sont relus à chaque exécution ; combiné à un `APPEND`, cela créerait des doublons. En mode `TRUNCATE`, la table est vidée juste avant, donc relire tous les fichiers est voulu.
-
-**Attention** : le mode `TRUNCATE` vide directement la table cible. Ne le positionner que sur des tables rechargées intégralement à chaque passage.
-
-## 6. Anatomie du script de task généré
-
-Pour une table `CLIENT` en mode `TRUNCATE` (exemple mis en forme pour la lecture) :
-
-```sql
-CREATE OR REPLACE TASK BD_LEGACY_SDD_C3.BSPOC.tsk_copie_CLIENT_FULL
-  WAREHOUSE = WH_XXX
-  AFTER BD_LEGACY_SDD_C3.BSPOC.tsk_root_quotidien
-AS
-BEGIN
-  ALTER SESSION SET TIMEZONE = 'Europe/Paris';
-  TRUNCATE TABLE BD_LEGACY_SDD_C3.BSPOC.CLIENT;
-  COPY INTO BD_LEGACY_SDD_C3.BSPOC.CLIENT (ID_CLIENT, NOM, DT_CREATION, NOM_FICHIER, DT_INSERT)
-  FROM (
-    SELECT t.$1::NUMBER(18,0), t.$2, t.$3::DATE,
-           REGEXP_SUBSTR(METADATA$FILENAME, '[^/]+$') AS NOM_FICHIER,
-           CURRENT_TIMESTAMP() AS DT_INSERT
-    FROM @BD_LEGACY_SDD_C3.BSPOC.STG_XXX t)
-  FILE_FORMAT = (TYPE=CSV, FIELD_DELIMITER=';', RECORD_DELIMITER='\n', SKIP_HEADER=1,
-                 FIELD_OPTIONALLY_ENCLOSED_BY='"', MULTI_LINE=TRUE, ESCAPE='\\',
-                 ESCAPE_UNENCLOSED_FIELD=NONE, EMPTY_FIELD_AS_NULL=TRUE, TRIM_SPACE=TRUE,
-                 NULL_IF = (''))
-  PATTERN = '.*client_.*\.csv' FORCE = TRUE ON_ERROR='CONTINUE';
-END;
-```
-
-| Partie du script | Origine |
-| --- | --- |
-| Nom de la task | `tsk_copie_` + `NOM_TABLE`, suffixe `_FULL` si mode `TRUNCATE` |
-| `AFTER <parent>` ou `SCHEDULE` | `ROOT_TASK` renseigné : `AFTER` ; sinon `PLANIFICATION` : `SCHEDULE='USING CRON ...'` |
-| `WAREHOUSE` | Colonne `WAREHOUSE` |
-| `TRUNCATE TABLE` | Présent seulement en mode `TRUNCATE` / `FULL` |
-| Liste des colonnes `INTO (...)` | Noms des colonnes de la table cible, dans l'ordre (`ORDINAL_POSITION`), plus `NOM_FICHIER` et `DT_INSERT` |
-| `t.$1, t.$2, ...` | Position de chaque colonne dans le fichier = position dans la table |
-| Cast (`::NUMBER(p,s)`, `::DATE`...) | Type de la colonne cible ; les colonnes `TEXT` ne sont pas castées |
-| `NOM_FICHIER` | Nom du fichier lu, extrait de `METADATA$FILENAME` |
-| `DT_INSERT` | Horodatage du chargement |
-| `FILE_FORMAT` | Colonnes `TYPE_FICHIER`, `SEPARATEUR`, `SKIP_HEADER`, `FIELD_OPTIONALLY_ENCLOSED_BY`, `NULL_IF` |
-| `PATTERN`, `FORCE` | Colonne `PATTERN` ; `FORCE` selon le mode |
-| `ON_ERROR='CONTINUE'` | Une ligne en erreur est ignorée, le reste du fichier est chargé |
-
-**Hypothèses sur la table cible.** Ses colonnes sont dans l'ordre des colonnes du fichier, et se terminent par `NOM_FICHIER` et `DT_INSERT`. Les dates sont lues avec le format par défaut de Snowflake.
-
-## 7. Fonctionnement de la procédure
-
-`SP_GEN_SCRIPT_TASKS` ne fait que lire : elle n'écrit ni task, ni journal, et ne modifie pas `IS_NEW`. Elle s'exécute avec les droits de l'appelant (`EXECUTE AS CALLER`).
-
-| Paramètre | Valeur par défaut | Rôle |
-| --- | --- | --- |
-| `P_SCHEMA_BD` | obligatoire | Schéma des flux à traiter |
-| `P_NOM_TABLE` | `NULL` | Un seul flux ; `NULL` = tous les flux `IS_NEW = TRUE` du schéma |
-
-Elle retourne une cellule de texte en trois blocs :
-
-1. **Suspendre les tasks parentes** : un `ALTER TASK IF EXISTS <parent> SUSPEND` par parent (obligatoire pour ajouter un enfant).
-2. **Créer les tasks** : le `CREATE OR REPLACE TASK` de chaque flux, précédé d'un commentaire avec le nom de la table.
-3. **Activer les tasks** : `ALTER TASK <task> RESUME` pour les tasks autonomes ; `SYSTEM$TASK_DEPENDENTS_ENABLE` puis `ALTER TASK <parent> RESUME` pour les parents.
-
-Si aucun flux ne correspond (ou si la table cible est introuvable), elle retourne un message à la place du script. Comme `IS_NEW` n'est pas modifié, les mêmes flux ressortent à chaque appel : passer `IS_NEW` à `FALSE` après déploiement.
-
-## 8. Hiérarchie des tasks
+## 1. Vue d'ensemble
 
 ```mermaid
 flowchart TD
-    ROOT["tsk_root_quotidien<br/>SCHEDULE = USING CRON ..."]
-    ROOT -->|AFTER| A["tsk_copie_&lt;TABLE_A&gt;<br/>mode APPEND"]
-    ROOT -->|AFTER| B["tsk_copie_&lt;TABLE_B&gt;_FULL<br/>mode TRUNCATE"]
-    ROOT -->|AFTER| C["tsk_copie_&lt;TABLE_C&gt;<br/>mode APPEND"]
+    AF["Airflow<br/>liste des nouveaux fichiers d'un stage"] -->|"stage + liste de chemins"| SP["SP_CHARGER_FICHIERS"]
+    META["META_TABLE_FICHIER<br/>règles : stage, pattern, table, format, mode"] --> SP
+    INFO["INFORMATION_SCHEMA.COLUMNS<br/>colonnes des tables cibles"] --> SP
+    SP -->|COPY INTO| TGT["Tables cibles"]
+    SP -->|"1 ligne par appel"| LR["LOG_RUN"]
+    SP -->|"1 ligne par fichier"| LF["LOG_FICHIER"]
+    SP -->|"JSON, ou exception si échec"| AF
+    LF --> V["V_FICHIERS_CHARGES<br/>fichiers déjà traités"]
+    V -.->|"exclure ce qui est passé"| AF
 ```
 
-- **Rattachement.** `ROOT_TASK` renseigné : la task est créée avec `AFTER <parent>`. Vide : la task est autonome et porte son propre `SCHEDULE` issu de `PLANIFICATION`.
-- **Parallélisme.** Les enfants d'un même parent démarrent ensemble ; chacun charge sa propre table.
-- **Ordre de création.** Le script généré suspend le parent, crée les enfants, reprend les enfants (`SYSTEM$TASK_DEPENDENTS_ENABLE`), puis reprend le parent. Snowflake interdit d'ajouter un enfant à une racine active.
-- **Racine.** Elle n'est pas générée : elle se crée une fois à la main, avec le warehouse et le cron voulus.
+La procédure est indépendante d'Airflow : elle reçoit une liste et rend un résumé. Elle peut aussi se lancer à la main, pour un test ou un rejeu.
 
-## 9. Mise en place pas à pas
-
-Voir [`sql/04_exemple_utilisation.sql`](../sql/04_exemple_utilisation.sql). `WH_XXX`, `STG_XXX` et `MA_TABLE` sont des exemples à remplacer.
-
-1. **Créer les objets** : exécuter `sql/01_tables.sql`, `sql/02_vue_v_ome_tsk_copie.sql`, `sql/03_procedure_sp_gen_script_tasks.sql`.
-2. **Créer la task racine** (une seule fois) : elle porte le warehouse et le cron.
-3. **Déclarer le flux** : une ligne dans `META_TABLE_FICHIER`, avec `IS_NEW = TRUE`.
-4. **Générer le script** : `CALL SP_GEN_SCRIPT_TASKS('BSPOC')` (ou avec un nom de table).
-5. **Copier et exécuter** : cliquer sur la cellule du résultat, copier, coller dans un worksheet, relire, exécuter.
-6. **Marquer le flux déployé** (facultatif) : `UPDATE META_TABLE_FICHIER SET IS_NEW = FALSE WHERE NOM_TABLE = ...`.
-7. **Tester** : `EXECUTE TASK tsk_copie_<NOM_TABLE>` (suffixe `_FULL` en mode `TRUNCATE`).
-8. **Vérifier** : `TASK_HISTORY`, `COPY_HISTORY` et `SELECT` sur la table (voir section 10).
-
-| Besoin | Action |
-| --- | --- |
-| Modifier un flux (pattern, mode, séparateur...) | Mettre à jour la ligne, remettre `IS_NEW = TRUE`, refaire les étapes 4 et 5 |
-| Traiter un seul flux | Passer `P_NOM_TABLE`, par exemple `SP_GEN_SCRIPT_TASKS('BSPOC', 'MA_TABLE')` |
-| Ajouter une colonne à la table cible | La modifier dans Snowflake, remettre `IS_NEW = TRUE`, refaire les étapes 4 et 5 : la liste des colonnes est relue |
-| La procédure retourne un message au lieu d'un script | Vérifier `IS_NEW = TRUE`, le `SCHEMA_BD`, et que la table cible existe |
-
-## 10. Supervision
-
-Il n'y a pas de journal propre au mécanisme : on s'appuie sur l'historique natif de Snowflake.
+## 2. Contrat de la procédure
 
 ```sql
--- Exécutions de la task
-SELECT NAME, STATE, ERROR_MESSAGE, SCHEDULED_TIME, COMPLETED_TIME
-FROM TABLE(BD_LEGACY_SDD_C3.INFORMATION_SCHEMA.TASK_HISTORY(TASK_NAME => 'TSK_COPIE_MA_TABLE_FULL'))
-ORDER BY SCHEDULED_TIME DESC;
-
--- Fichiers chargés par table
-SELECT FILE_NAME, STATUS, ROW_COUNT, FIRST_ERROR_MESSAGE
-FROM TABLE(BD_LEGACY_SDD_C3.INFORMATION_SCHEMA.COPY_HISTORY(
-        TABLE_NAME => 'BSPOC.MA_TABLE', START_TIME => DATEADD(hour, -24, CURRENT_TIMESTAMP())));
+CALL BD_LEGACY_SDD_C3.BSPOC.SP_CHARGER_FICHIERS(
+    P_STAGE        => 'BD_LEGACY_SDD_C3.BSPOC.STG_CLIENT',
+    P_FICHIERS     => ARRAY_CONSTRUCT('clients_20261215.csv'),
+    P_DRY_RUN      => FALSE,   -- TRUE : indique ce qui serait chargé, sans rien charger
+    P_ERREUR_SI_KO => TRUE);   -- TRUE : exception si au moins un fichier échoue
 ```
 
-La colonne `NOM_FICHIER` de chaque table cible donne le fichier d'origine d'une ligne ; `DT_INSERT` la date de chargement.
-
-## 11. Prérequis et droits
-
-La procédure ne fait que lire. Les droits ci-dessous concernent le rôle qui exécute le script copié, puis les tasks.
-
-| Objet | Droit nécessaire | Pourquoi |
-| --- | --- | --- |
-| `META_TABLE_FICHIER`, vue, procédure | `SELECT` / `USAGE` | Générer le script |
-| `INFORMATION_SCHEMA` de la base | Lecture | Lire les colonnes des tables cibles |
-| Schéma de chaque table cible | `CREATE TASK` | Créer les tasks dans le schéma de la table |
-| Compte | `EXECUTE TASK` | Activer (`RESUME`) et lancer les tasks |
-| Task parente | `OPERATE` ou `OWNERSHIP` | La suspendre puis la reprendre |
-| Table cible | `INSERT` (et `TRUNCATE` en mode `TRUNCATE`) | Charger et vider la table |
-| Stage | `USAGE` (lecture) | Lire les fichiers |
-| Warehouse | `USAGE` | Exécuter les tasks |
-
-Autres prérequis : les tables cibles et les stages existent avant l'appel ; les colonnes de la table cible sont dans l'ordre du fichier, suivies de `NOM_FICHIER` et `DT_INSERT` ; la task racine existe avant d'exécuter le script.
-
-## 12. Limites et évolutions
-
-**Limites actuelles**
-
-- Les colonnes sont lues par position : la table cible doit refléter exactement l'ordre des colonnes du fichier.
-- Un seul type de fichier est géré avec les options CSV prévues ; les formats de date sont ceux par défaut de Snowflake.
-- La base `BD_LEGACY_SDD_C3` est fixée en dur dans la vue ; les tables cibles peuvent être dans plusieurs schémas mais pas dans une autre base.
-- `FREQUENCE` et `YESTERDAY` sont réservées mais pas encore exploitées : le `PATTERN` est statique.
-- Le mode `TRUNCATE` n'est pas transactionnel avec le chargement : si le `COPY INTO` échoue après le vidage, la table reste vide jusqu'à la prochaine exécution.
-- Le script est à copier et exécuter à la main ; `IS_NEW` n'est pas mis à jour automatiquement.
-- Pas de génération de script de suppression : un flux retiré doit voir sa task supprimée à la main (`ALTER TASK ... SUSPEND`, puis `DROP TASK`).
-
-**Évolutions possibles**
-
-| Évolution | Principe |
+| Paramètre | Rôle |
 | --- | --- |
-| Mode `MERGE` | Charger puis fusionner vers une table finale sur une clé (colonne `IS_PK`) |
-| Dates dans le pattern | Jeton de date dans `PATTERN`, résolu à l'exécution via `FREQUENCE` / `YESTERDAY` |
-| Format de date par flux | Colonne `DATE_FORMAT` dans `META_TABLE_FICHIER`, passée au `FILE_FORMAT` |
-| Suppression de flux | Script `SUSPEND` / `DROP TASK` pour les flux retirés |
-| Création de la table cible | Génération depuis `INFER_SCHEMA` sur le stage |
+| `P_STAGE` | Stage source, nom complet. **Un seul stage par appel.** |
+| `P_FICHIERS` | `ARRAY` de chemins **relatifs au stage** (par exemple `inbox/clients_20261215.csv`). Depuis Airflow : `PARSE_JSON('[...]')::ARRAY`. |
+| `P_DRY_RUN` | Simulation : rapprochement fichier → règle et journalisation (`A_CHARGER`), aucun chargement. |
+| `P_ERREUR_SI_KO` | Si vrai et si le run est `PARTIEL` ou `KO`, la procédure lève l'exception `-20001` après avoir tout journalisé, donc la tâche Airflow passe en échec. |
+
+**Retour (VARIANT / JSON)** :
+
+```json
+{"run_id": "…", "statut": "OK", "stage": "…", "dry_run": false,
+ "nb_fichiers_recus": 3, "nb_charges": 3, "nb_deja_charges": 0,
+ "nb_erreurs": 0, "nb_non_reconnus": 0, "nb_ambigus": 0, "total_lignes": 1250}
+```
+
+| Statut du run | Signification |
+| --- | --- |
+| `OK` | Tous les fichiers sont chargés (ou déjà chargés) |
+| `PARTIEL` | Au moins un fichier chargé et au moins un en échec, non reconnu ou ambigu |
+| `KO` | Aucun fichier chargé et au moins un problème |
+| `AUCUN_FICHIER` | Liste vide : rien à faire, pas une erreur |
+| `DRY_RUN` | Simulation sans problème |
+
+## 3. Table de paramétrage `META_TABLE_FICHIER`
+
+Une ligne = une règle qui relie des fichiers d'un stage à une table cible.
+
+| Colonne | Rôle |
+| --- | --- |
+| `NOM_STAGE` | Stage de la règle (doit égaler `P_STAGE`) |
+| `PATTERN` | Expression régulière du chemin relatif au stage, correspondance complète (par exemple `.*clients_.*\.csv`) |
+| `SCHEMA_BD`, `NOM_TABLE` | Table cible. Les colonnes sont lues dans `INFORMATION_SCHEMA`, dans l'ordre de la table |
+| `MODE_CHARGEMENT` | `TRUNCATE` (défaut, remplacement atomique) ou `APPEND` |
+| `TYPE_FICHIER`, `SEPARATEUR`, `SKIP_HEADER`, `FIELD_OPTIONALLY_ENCLOSED_BY`, `NULL_IF` | Format du fichier |
+| `ON_ERROR` | `ABORT_STATEMENT` (défaut), `CONTINUE` ou `SKIP_FILE` |
+| `ACTIF` | `FALSE` pour désactiver une règle sans la supprimer |
+
+Les colonnes `FREQUENCE`, `YESTERDAY`, `WAREHOUSE`, `ROOT_TASK`, `PLANIFICATION` et `IS_NEW` sont conservées mais ne servent plus : il n'y a plus de tasks générées.
+
+## 4. Tables de logs
+
+**`LOG_RUN`** : une ligne par appel.
+`RUN_ID`, `DT_DEBUT`, `DT_FIN`, `STAGE`, `DRY_RUN`, `NB_FICHIERS_RECUS`, `NB_CHARGES`, `NB_DEJA_CHARGES`, `NB_ERREURS`, `NB_NON_RECONNUS`, `NB_AMBIGUS`, `TOTAL_LIGNES`, `STATUT`, `MESSAGE`.
+
+**`LOG_FICHIER`** : une ligne par fichier reçu.
+
+| Colonne | Contenu |
+| --- | --- |
+| `RUN_ID`, `STAGE`, `NOM_FICHIER` | Rattachement au run, fichier concerné |
+| `TABLE_CIBLE`, `PATTERN` | Table chargée et règle appliquée |
+| `STATUT` | Voir ci-dessous |
+| `LIGNES_PARSEES`, `LIGNES_CHARGEES`, `LIGNES_ERREUR` | Lues dans le résultat du `COPY INTO` |
+| `PREMIERE_ERREUR`, `MESSAGE` | Cause en cas d'échec |
+| `QUERY_ID` | Pour retrouver le `COPY INTO` dans Snowflake |
+| `DT_DEBUT`, `DT_FIN` | Horodatage |
+
+| Statut fichier | Signification |
+| --- | --- |
+| `CHARGE` | Chargé correctement |
+| `CHARGE_PARTIEL` | Chargé avec des lignes rejetées (`ON_ERROR = CONTINUE` ou `SKIP_FILE`) |
+| `DEJA_CHARGE` | Ignoré car déjà chargé (mode `APPEND`) |
+| `ERREUR` | Échec du chargement |
+| `ANNULE` | Chargé dans la copie temporaire mais table non remplacée, car un autre fichier de la même table a échoué |
+| `NON_RECONNU` | Aucune règle active ne correspond |
+| `AMBIGU` | Plusieurs règles correspondent : le fichier est refusé |
+| `A_CHARGER` | Simulation (`P_DRY_RUN`) |
+
+La vue `V_FICHIERS_CHARGES` liste les fichiers `CHARGE`, `CHARGE_PARTIEL` ou `DEJA_CHARGE` : Airflow peut l'utiliser pour ne pas renvoyer ce qui est déjà passé.
+
+## 5. Déroulement d'un appel
+
+1. **Validation.** Stage non vide et bien formé, sinon exception `-20002`. Création de la ligne `LOG_RUN` (`EN_COURS`).
+2. **Liste reçue.** Dédoublonnée, nettoyée (espaces, `/` initial).
+3. **Rapprochement fichier → règle.** Un fichier correspond à une règle si le stage est le même et si `REGEXP_LIKE(fichier, PATTERN)`, pour les règles `ACTIF`.
+   - 0 règle : `NON_RECONNU`, non chargé.
+   - plus d'une règle : `AMBIGU`, non chargé (jamais chargé dans deux tables).
+4. **Regroupement par table cible**, puis par règle (pattern + format).
+5. **Pour chaque table cible**, en isolation (une erreur sur une table n'arrête pas les autres) :
+   - les colonnes sont lues dans `INFORMATION_SCHEMA` (table absente : tous ses fichiers en `ERREUR`) ;
+   - **mode `TRUNCATE`** : création d'une copie vide `<table>_STG_<run>` (`CREATE TABLE ... LIKE ... COPY GRANTS`), chargement dedans ;
+   - **mode `APPEND`** : chargement directement dans la table, `COPY INTO` standard (un fichier déjà chargé est ignoré et marqué `DEJA_CHARGE`) ;
+   - le chargement est un `COPY INTO ... FILES = (liste exacte)`, par paquets de 1000 fichiers : seuls les fichiers envoyés par Airflow sont lus ;
+   - le résultat du `COPY INTO` (une ligne par fichier) est lu avec `RESULT_SCAN` pour alimenter les compteurs de lignes.
+6. **Fin de table, mode `TRUNCATE`.** Si aucun fichier n'est en `ERREUR` : `ALTER TABLE ... SWAP WITH ...`, la table cible est remplacée d'un coup. Sinon : la table cible n'est pas touchée, les fichiers déjà chargés dans la copie passent en `ANNULE`. La copie temporaire est supprimée dans les deux cas.
+7. **Journalisation** des fichiers de la table dans `LOG_FICHIER`.
+8. **Clôture.** Calcul des compteurs et du statut, mise à jour de `LOG_RUN`. Si `P_ERREUR_SI_KO` et statut `PARTIEL` ou `KO` : exception `-20001`. Sinon retour du JSON.
+
+Une erreur SQL inattendue ferme le `LOG_RUN` en `KO` (avec le message) puis relance l'erreur.
+
+## 6. Modes de chargement
+
+| Mode | Chargement | En cas d'échec |
+| --- | --- | --- |
+| `TRUNCATE` (défaut) | Charge dans une copie vide, puis `SWAP` avec la table cible | La table cible reste intacte (ancienne version) |
+| `APPEND` | `COPY INTO` direct, `FORCE = FALSE` | Dépend de `ON_ERROR` ; un fichier déjà chargé n'est jamais rechargé (suivi Snowflake, 64 jours) |
+
+En mode `TRUNCATE`, seules les tables qui reçoivent au moins un fichier sont remplacées. La table est remplacée par le contenu des fichiers de l'appel : Airflow doit donc envoyer **tous** les fichiers du jeu de données de la table dans le même appel.
+
+## 7. Gestion des erreurs
+
+| Situation | Comportement |
+| --- | --- |
+| `ON_ERROR = ABORT_STATEMENT` (défaut) | Le premier problème dans un paquet fait échouer son `COPY INTO` : fichiers du paquet en `ERREUR`, avec le message Snowflake |
+| `ON_ERROR = CONTINUE` / `SKIP_FILE` | Les lignes ou fichiers fautifs sont ignorés, le reste est chargé (`CHARGE_PARTIEL` ou `ERREUR` par fichier) |
+| Un fichier en erreur, mode `TRUNCATE` | La table n'est pas remplacée ; ses autres fichiers passent en `ANNULE` |
+| Table cible introuvable, configuration incohérente | Tous les fichiers de la table en `ERREUR` ; les autres tables continuent |
+| Fichier absent du stage | Selon `ON_ERROR`, le `COPY INTO` échoue ou signale le fichier en `ERREUR` |
+
+## 8. Prérequis et droits
+
+La procédure s'exécute avec les droits de l'appelant (`EXECUTE AS CALLER`).
+
+| Objet | Droit nécessaire |
+| --- | --- |
+| `META_TABLE_FICHIER`, `LOG_RUN`, `LOG_FICHIER` | `SELECT`, `INSERT`, `UPDATE` |
+| Procédure | `USAGE` |
+| Tables cibles | `INSERT`, `SELECT`, et `OWNERSHIP` en mode `TRUNCATE` (l'`ALTER TABLE ... SWAP` l'exige) |
+| Schéma des tables cibles | `CREATE TABLE` (copie temporaire) |
+| Stage | `USAGE` / `READ` |
+| Warehouse | `USAGE` |
+
+Prérequis sur les tables cibles : colonnes dans l'ordre du fichier, suivies de `NOM_FICHIER` et `DT_INSERT`.
+
+## 9. Mise en place
+
+1. Exécuter `sql/01_tables.sql` puis `sql/02_procedure_sp_charger_fichiers.sql`.
+2. Insérer une règle dans `META_TABLE_FICHIER` (exemple dans `sql/03_exemple_utilisation.sql`).
+3. Tester en `P_DRY_RUN = TRUE`, puis avec un vrai fichier.
+4. Brancher l'appel dans Airflow : liste JSON en entrée, JSON ou exception en sortie.
+
+## 10. Points à valider en test
+
+- **`SWAP` et droits.** `SWAP` échange aussi les droits des deux tables ; la copie est créée avec `COPY GRANTS` pour que la table cible garde les siens. Vérifier que les droits sont bien conservés après un remplacement.
+- **Objets liés à la table.** Streams, tables dynamiques ou clones qui pointent sur la table cible ne suivent pas toujours un `SWAP`. À vérifier s'il en existe.
+- **Type de table.** `LIKE` reprend la structure ; vérifier que la table cible garde son type (permanente ou transitoire) après remplacement.
+- **Résultat du `COPY INTO`.** La lecture par `RESULT_SCAN` suppose les sept premières colonnes habituelles (`file`, `status`, `rows_parsed`, `rows_loaded`, `error_limit`, `errors_seen`, `first_error`). Quand aucun fichier n'est traité, le résultat n'a qu'une colonne : le cas est géré, à confirmer.
+- **Nom de fichier dans le résultat.** Le rapprochement se fait par fin de chemin (`ENDS_WITH`) entre le chemin retourné par Snowflake et le chemin reçu.
+- **Exception vue par Airflow.** Le message de l'exception `-20001` est fixe ; l'identifiant du run se retrouve dans `LOG_RUN` (dernier run du stage).
+
+## 11. Limites et évolutions
+
+- Un seul stage par appel ; une table qui reçoit des fichiers de deux règles doit avoir le même `MODE_CHARGEMENT` pour ces règles.
+- Le chargement se fait table par table (séquentiel) sur le warehouse de l'appelant.
+- Les colonnes sont lues par position ; les formats de date sont ceux par défaut de Snowflake (une colonne `DATE_FORMAT` dans le paramétrage serait la suite logique).
+- Évolutions possibles : mode `MERGE` vers une table finale, archivage ou suppression des fichiers du stage après chargement, alerte par email sur statut `KO`.

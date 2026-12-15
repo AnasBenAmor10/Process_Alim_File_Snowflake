@@ -1,6 +1,6 @@
 # Process_Alim_File_Snowflake
 
-Chargement de fichiers (stage Snowflake) vers des tables, piloté par une table de paramétrage. Une procédure **retourne le script SQL des tasks** : on le copie et on l'exécute soi-même, rien n'est créé automatiquement.
+Procédure Snowflake qui charge dans des tables une liste de fichiers d'un stage. Airflow détecte les nouveaux fichiers et envoie leur liste ; la procédure retrouve les règles dans une table de paramétrage, exécute les `COPY INTO` et journalise le résultat.
 
 Tous les objets sont créés dans `BD_LEGACY_SDD_C3.BSPOC`.
 
@@ -8,19 +8,30 @@ Tous les objets sont créés dans `BD_LEGACY_SDD_C3.BSPOC`.
 
 | Fichier | Rôle |
 | --- | --- |
-| [`docs/MECANISME.md`](docs/MECANISME.md) | Documentation détaillée et mise en place |
-| [`sql/01_tables.sql`](sql/01_tables.sql) | Table `META_TABLE_FICHIER` (paramétrage) et exemple de chargement d'un fichier |
-| [`sql/02_vue_v_ome_tsk_copie.sql`](sql/02_vue_v_ome_tsk_copie.sql) | Vue qui génère le `CREATE TASK` de chaque flux |
-| [`sql/03_procedure_sp_gen_script_tasks.sql`](sql/03_procedure_sp_gen_script_tasks.sql) | Procédure `SP_GEN_SCRIPT_TASKS` : retourne le script à copier |
-| [`sql/04_exemple_utilisation.sql`](sql/04_exemple_utilisation.sql) | Mise en place pas à pas |
+| [`docs/MECANISME.md`](docs/MECANISME.md) | Architecture et mécanisme détaillés |
+| [`sql/01_tables.sql`](sql/01_tables.sql) | `META_TABLE_FICHIER` (paramétrage), `LOG_RUN`, `LOG_FICHIER`, vue `V_FICHIERS_CHARGES` |
+| [`sql/02_procedure_sp_charger_fichiers.sql`](sql/02_procedure_sp_charger_fichiers.sql) | Procédure `SP_CHARGER_FICHIERS` |
+| [`sql/03_exemple_utilisation.sql`](sql/03_exemple_utilisation.sql) | Exemple : règle, appels, suivi |
+
+## Principe
+
+```sql
+CALL BD_LEGACY_SDD_C3.BSPOC.SP_CHARGER_FICHIERS(
+    'BD_LEGACY_SDD_C3.BSPOC.STG_CLIENT',                 -- un stage par appel
+    ARRAY_CONSTRUCT('clients_20261215.csv'),             -- chemins relatifs au stage
+    FALSE,                                               -- P_DRY_RUN
+    TRUE);                                               -- P_ERREUR_SI_KO : exception si un fichier échoue
+```
+
+- Fichier sans règle : `NON_RECONNU` ; fichier avec plusieurs règles : `AMBIGU` (refusé).
+- Mode `TRUNCATE` : chargement dans une copie, puis `SWAP` avec la table cible seulement si tout est en ordre.
+- Mode `APPEND` : `COPY INTO` direct, un fichier déjà chargé n'est pas rechargé.
+- Résultat : un JSON, plus une ligne par appel dans `LOG_RUN` et une ligne par fichier dans `LOG_FICHIER`.
 
 ## Mise en place
 
-1. Exécuter `sql/01`, `sql/02` et `sql/03` dans l'ordre.
-2. Créer la task racine (planning) : voir étape 2 de `sql/04`.
-3. Déclarer un flux dans `META_TABLE_FICHIER` avec `IS_NEW = TRUE`.
-4. `CALL BD_LEGACY_SDD_C3.BSPOC.SP_GEN_SCRIPT_TASKS('BSPOC');`
-5. Copier le résultat, l'exécuter dans un worksheet.
-6. Tester avec `EXECUTE TASK`, puis vérifier avec `TASK_HISTORY` et `COPY_HISTORY`.
+1. Exécuter `sql/01_tables.sql` puis `sql/02_procedure_sp_charger_fichiers.sql`.
+2. Déclarer une règle dans `META_TABLE_FICHIER` (voir `sql/03`).
+3. Tester en `P_DRY_RUN = TRUE`, puis avec un vrai fichier.
 
-Les scripts n'ont pas encore été exécutés sur Snowflake : relire le script généré avant de l'exécuter.
+Le SQL n'a pas encore été exécuté sur Snowflake : voir la section « Points à valider en test » de la documentation.
