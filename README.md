@@ -13,6 +13,7 @@ Tous les objets sont créés dans `BD_LEGACY_SDD_C3.BSPOC`.
 | [`sql/02_vue_v_ome_tsk_copie.sql`](sql/02_vue_v_ome_tsk_copie.sql) | Vue qui génère le `CREATE TASK` de chaque flux |
 | [`sql/03_procedure_sp_gen_tasks_copie.sql`](sql/03_procedure_sp_gen_tasks_copie.sql) | Procédure `SP_GEN_TASKS_COPIE` : crée, active, journalise |
 | [`sql/04_exemple_utilisation.sql`](sql/04_exemple_utilisation.sql) | Exemple : task racine, déclaration d'un flux, appels |
+| [`sql/05_procedure_sp_gen_script_tasks.sql`](sql/05_procedure_sp_gen_script_tasks.sql) | Procédure `SP_GEN_SCRIPT_TASKS` : retourne le script des tasks à copier, sans rien créer |
 
 ## Démarrage rapide
 
