@@ -15,26 +15,22 @@ CREATE TABLE IF NOT EXISTS BD_LEGACY_SDD_C3.BSPOC.META_TABLE_FICHIER (
     NOM_TABLE                    VARCHAR(100),   -- table cible (sans schéma)
     PATTERN                      VARCHAR(200),   -- regex du chemin relatif au stage (correspondance complète)
     NOM_STAGE                    VARCHAR(200),   -- stage source, nom complet BD.SCHEMA.STAGE
-    FREQUENCE                    VARCHAR(1),     -- non utilisée
-    YESTERDAY                    VARCHAR(1),     -- non utilisée
-    WAREHOUSE                    VARCHAR(200),   -- non utilisée (la procédure tourne sur le warehouse de l'appelant)
     MODE_CHARGEMENT              VARCHAR(100),   -- TRUNCATE (défaut, remplacement atomique par SWAP) | APPEND
     TYPE_FICHIER                 VARCHAR(100),   -- CSV
     SEPARATEUR                   VARCHAR(1),
     SKIP_HEADER                  NUMBER(38,0),
     FIELD_OPTIONALLY_ENCLOSED_BY VARCHAR(4),
-    ROOT_TASK                    VARCHAR(100),   -- non utilisée
-    PLANIFICATION                VARCHAR(50),    -- non utilisée
     NULL_IF                      BOOLEAN,
-    IS_NEW                       BOOLEAN,        -- non utilisée
     SCHEMA_BD                    VARCHAR(100),   -- schéma de la table cible
     ACTIF                        BOOLEAN DEFAULT TRUE,
     ON_ERROR                     VARCHAR(20) DEFAULT 'ABORT_STATEMENT'  -- ABORT_STATEMENT | CONTINUE | SKIP_FILE
 );
 
--- Si la table existait déjà sans ces deux colonnes :
+-- Si la table existait déjà (ancienne structure) : ajout des 2 nouvelles colonnes
+-- et suppression des colonnes devenues inutiles (plus de tasks générées).
 ALTER TABLE BD_LEGACY_SDD_C3.BSPOC.META_TABLE_FICHIER ADD COLUMN IF NOT EXISTS ACTIF BOOLEAN DEFAULT TRUE;
 ALTER TABLE BD_LEGACY_SDD_C3.BSPOC.META_TABLE_FICHIER ADD COLUMN IF NOT EXISTS ON_ERROR VARCHAR(20) DEFAULT 'ABORT_STATEMENT';
+ALTER TABLE BD_LEGACY_SDD_C3.BSPOC.META_TABLE_FICHIER DROP COLUMN IF EXISTS FREQUENCE, YESTERDAY, WAREHOUSE, ROOT_TASK, PLANIFICATION, IS_NEW;
 
 -- ---------------------------------------------------------------------
 -- Logs
