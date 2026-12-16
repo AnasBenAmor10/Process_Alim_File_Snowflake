@@ -51,8 +51,6 @@ Principes :
 | `FN_CHGT_NORMALISER_NOM` | fonction | Normalise un nom de colonne (majuscules, sans accent, `_`) |
 | `FN_CHGT_LITTERAL` | fonction | Échappe une valeur pour la mettre dans du SQL dynamique |
 | `FN_CHGT_TYPE_SQL` | fonction | Rend le type SQL complet d'une colonne (`NUMBER(10,2)`, `VARCHAR(50)`) |
-| `V_CHARGEMENT_FICHIERS_CHARGES` | vue | Fichiers chargés avec succès |
-| `V_CHARGEMENT_DERNIER_STATUT` | vue | Dernier statut de chaque fichier |
 | `SP_CHGT_CONVERTIR_XLSX_EN_CSV` | procédure Python | Convertit une feuille XLSX en CSV |
 | `SP_CHGT_PREPARER_FICHIER` | procédure | Lit et contrôle un fichier, remplit la table temporaire |
 | `SP_CHARGER_FICHIERS` | procédure | Point d'entrée : orchestre tout l'appel |

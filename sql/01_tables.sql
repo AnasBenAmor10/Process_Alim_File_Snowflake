@@ -6,7 +6,6 @@
 --   LOG_CHARGEMENT_FICHIER     : une ligne par fichier reçu (lignes du fichier vs lignes chargées)
 --   LOG_CHARGEMENT_ERREUR      : une ligne par anomalie (ERREUR, AVERTISSEMENT, INFO)
 --   STG_CHARGEMENT_CONVERSION  : stage interne des CSV issus des fichiers XLSX
---   V_CHARGEMENT_FICHIERS_CHARGES, V_CHARGEMENT_DERNIER_STATUT : vues de suivi
 --   FN_CHGT_NORMALISER_NOM, FN_CHGT_LITTERAL, FN_CHGT_TYPE_SQL : fonctions utilitaires
 --
 -- Script rejouable : CREATE ... IF NOT EXISTS pour les tables et le stage, OR REPLACE pour le reste.
@@ -183,19 +182,3 @@ $$
         ELSE P_DATA_TYPE
     END
 $$;
-
--- ---------------------------------------------------------------------
--- 5. Vues de suivi
--- ---------------------------------------------------------------------
--- Fichiers déjà chargés : Airflow peut s'en servir pour ne pas les renvoyer
-CREATE OR REPLACE VIEW BD_LEGACY_SDD_C3.BSPOC.V_CHARGEMENT_FICHIERS_CHARGES AS
-SELECT STAGE, NOM_FICHIER, TABLE_CIBLE, MAX(DT_FIN) AS DT_DERNIER_CHARGEMENT
-FROM BD_LEGACY_SDD_C3.BSPOC.LOG_CHARGEMENT_FICHIER
-WHERE STATUT IN ('CHARGE', 'CHARGE_AVEC_AVERTISSEMENT')
-GROUP BY STAGE, NOM_FICHIER, TABLE_CIBLE;
-
--- Dernier passage de chaque fichier, avec ses compteurs (suivi quotidien)
-CREATE OR REPLACE VIEW BD_LEGACY_SDD_C3.BSPOC.V_CHARGEMENT_DERNIER_STATUT AS
-SELECT *
-FROM BD_LEGACY_SDD_C3.BSPOC.LOG_CHARGEMENT_FICHIER
-QUALIFY ROW_NUMBER() OVER (PARTITION BY STAGE, NOM_FICHIER ORDER BY DT_DEBUT DESC) = 1;

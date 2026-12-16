@@ -25,7 +25,7 @@ Refonte demandée par le tech lead.
 - `LOG_RUN` → `LOG_CHARGEMENT_EXECUTION`
 - `LOG_FICHIER` → `LOG_CHARGEMENT_FICHIER` (lignes du fichier, lignes en table temporaire, lignes en table finale, écart)
 - nouvelle `LOG_CHARGEMENT_ERREUR` : une ligne par anomalie (niveau, code, colonne, nombre de lignes, première ligne, exemple de valeur)
-- `V_FICHIERS_CHARGES` → `V_CHARGEMENT_FICHIERS_CHARGES`, nouvelle vue `V_CHARGEMENT_DERNIER_STATUT`
+- Vue `V_FICHIERS_CHARGES` non reprise : le suivi se lit directement dans `LOG_CHARGEMENT_FICHIER` (requêtes dans `sql/05`)
 
 **Procédure**
 - `SP_CHARGER_FICHIERS` garde son nom et ses quatre premiers paramètres ; nouveau paramètre `P_FORCER`. Le JSON rendu garde la clé `run_id`.
