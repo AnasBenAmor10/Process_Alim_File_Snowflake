@@ -1,38 +1,61 @@
 # Process_Alim_File_Snowflake
 
-Procédure Snowflake qui charge dans des tables une liste de fichiers de stages. Airflow détecte les nouveaux fichiers et envoie toute la liste en un seul appel ; la procédure retrouve les règles dans une table de paramétrage, exécute les `COPY INTO` et journalise le résultat.
+Mécanisme Snowflake qui charge dans des tables une liste de fichiers déposés sur des stages (CSV, TXT délimité, XLSX). Airflow envoie la liste des nouveaux fichiers en un seul appel ; la procédure retrouve la règle de chaque fichier, le contrôle, le charge d'abord en **table temporaire**, puis remplace ou complète la **table finale** par `INSERT OVERWRITE` / `INSERT` seulement si tout est correct. Chaque étape est journalisée.
 
 Tous les objets sont créés dans `BD_LEGACY_SDD_C3.BSPOC`.
+
+## Ce qui est géré
+
+| Situation | Résultat |
+| --- | --- |
+| Fichier `.xlsx` / `.xlsm` | converti en CSV par une procédure Python, puis chargé comme un CSV |
+| Fichier `.csv`, `.txt` délimité | lu directement (`COPY INTO`) |
+| Lignes de titre avant l'en-tête, en-tête présent ou non | `NB_LIGNES_A_IGNORER` et `AVEC_ENTETE` dans la table de règles |
+| Colonne de la table absente du fichier | **erreur**, rien n'est chargé |
+| Colonne en plus dans le fichier | chargé, **avertissement** (colonne ignorée) |
+| Ordre des colonnes changé, type incompatible, texte trop long, décimales en trop, vide dans une colonne NOT NULL | **erreur** (structure changée) |
+| Table cible absente | créée à partir du fichier (colonnes VARCHAR ou types déduits) |
+| Table cible existante | son format est gardé et contrôlé |
+| Fichier vide, lignes mal formées, lignes illisibles | erreur (seuils réglables) |
+| Erreur sur un fichier | table finale **inchangée** ; les autres fichiers de la même table sont annulés |
+| Échec pendant l'écriture | transaction annulée, table finale inchangée |
+| Fichier déjà chargé en mode APPEND | ignoré (`DEJA_CHARGE`), sauf `P_FORCER` |
+
+Le tableau complet des contrôles et des codes d'anomalie est dans [`docs/MECANISME.md`](docs/MECANISME.md).
 
 ## Contenu
 
 | Fichier | Rôle |
 | --- | --- |
-| [`docs/MECANISME.md`](docs/MECANISME.md) | Architecture et mécanisme détaillés |
-| [`sql/01_tables.sql`](sql/01_tables.sql) | `META_TABLE_FICHIER` (paramétrage), `LOG_RUN`, `LOG_FICHIER`, vue `V_FICHIERS_CHARGES` |
-| [`sql/02_procedure_sp_charger_fichiers.sql`](sql/02_procedure_sp_charger_fichiers.sql) | Procédure `SP_CHARGER_FICHIERS` |
-| [`sql/03_exemple_utilisation.sql`](sql/03_exemple_utilisation.sql) | Exemple : règle, appels, suivi |
+| [`docs/MECANISME.md`](docs/MECANISME.md) | Architecture, déroulé, contrôles, statuts, codes d'anomalie, droits, points à valider |
+| [`sql/01_tables.sql`](sql/01_tables.sql) | `META_CHARGEMENT_FICHIER` (règles), `LOG_CHARGEMENT_EXECUTION`, `LOG_CHARGEMENT_FICHIER`, `LOG_CHARGEMENT_ERREUR`, stage de conversion, fonctions utilitaires, vues |
+| [`sql/02_procedure_sp_chgt_convertir_xlsx_en_csv.sql`](sql/02_procedure_sp_chgt_convertir_xlsx_en_csv.sql) | `SP_CHGT_CONVERTIR_XLSX_EN_CSV` (Python, openpyxl) |
+| [`sql/03_procedure_sp_chgt_preparer_fichier.sql`](sql/03_procedure_sp_chgt_preparer_fichier.sql) | `SP_CHGT_PREPARER_FICHIER` : lecture, contrôles, chargement en table temporaire |
+| [`sql/04_procedure_sp_charger_fichiers.sql`](sql/04_procedure_sp_charger_fichiers.sql) | `SP_CHARGER_FICHIERS` : point d'entrée appelé par Airflow |
+| [`sql/05_exemple_utilisation.sql`](sql/05_exemple_utilisation.sql) | Exemples de règles, d'appels et de requêtes de suivi |
+| [`sql/06_migration_v1_vers_v2.sql`](sql/06_migration_v1_vers_v2.sql) | Reprise des règles et de l'historique de la version 1 |
+| [`tests/`](tests) | Jeu de test prêt à lancer : 20 fichiers d'exemple et le script attendu / obtenu |
+| [`CHANGELOG.md`](CHANGELOG.md) | Changements par rapport à la version 1 |
 
-## Principe
+## Appel
 
 ```sql
 CALL BD_LEGACY_SDD_C3.BSPOC.SP_CHARGER_FICHIERS(
-    ARRAY_CONSTRUCT('@BD_LEGACY_SDD_C3.BSPOC.STG_CLIENT/clients_20261215.csv',     -- toute la liste d'Airflow,
-                    '@BD_LEGACY_SDD_C3.BSPOC.STG_COMMANDE/commandes_20261215.csv'), -- tous stages confondus
-    NULL,                                                -- P_STAGE : facultatif (chemins relatifs)
-    FALSE,                                               -- P_DRY_RUN
-    TRUE);                                               -- P_ERREUR_SI_KO : exception si un fichier échoue
+    ARRAY_CONSTRUCT('@BD_LEGACY_SDD_C3.BSPOC.STG_CLIENT/clients_20261216.csv',
+                    '@BD_LEGACY_SDD_C3.BSPOC.STG_FINANCE/budget/budget_2026_12.xlsx'),
+    NULL,    -- P_STAGE        : stage par défaut des chemins relatifs (facultatif)
+    FALSE,   -- P_DRY_RUN      : TRUE = simulation, aucun chargement
+    TRUE,    -- P_ERREUR_SI_KO : exception si un fichier est en erreur (échec de la tâche Airflow)
+    FALSE);  -- P_FORCER       : TRUE = recharge un fichier déjà chargé en mode APPEND
 ```
 
-- Fichier sans règle : `NON_RECONNU` ; fichier avec plusieurs règles : `AMBIGU` (refusé).
-- Mode `TRUNCATE` : chargement dans une copie, puis `SWAP` avec la table cible seulement si tout est en ordre.
-- Mode `APPEND` : `COPY INTO` direct, un fichier déjà chargé n'est pas rechargé.
-- Résultat : un JSON, plus une ligne par appel dans `LOG_RUN` et une ligne par fichier dans `LOG_FICHIER`.
+Même nom et mêmes quatre premiers paramètres qu'en version 1 : l'appel Airflow existant reste valable.
 
 ## Mise en place
 
-1. Exécuter `sql/01_tables.sql` puis `sql/02_procedure_sp_charger_fichiers.sql`.
-2. Déclarer une règle dans `META_TABLE_FICHIER` (voir `sql/03`).
-3. Tester en `P_DRY_RUN = TRUE`, puis avec un vrai fichier.
+1. Exécuter dans l'ordre `sql/01` à `sql/04` (le rôle doit pouvoir créer une procédure Python avec le package `openpyxl`).
+2. Version 1 déjà en place : exécuter `sql/06_migration_v1_vers_v2.sql`, puis relire les règles reprises.
+3. Lancer le jeu de test : `tests/01_deposer_fichiers.sql`, puis `tests/02_executer_tests.sql` ; la colonne `RESULTAT` doit valoir `OK` sur tous les cas.
+4. Déclarer les règles réelles (voir `sql/05`), faire une simulation (`P_DRY_RUN = TRUE`), puis un vrai chargement.
 
-Le SQL n'a pas encore été exécuté sur Snowflake : voir la section « Points à valider en test » de la documentation.
+Le SQL a été relu et analysé syntaxiquement, mais pas encore exécuté sur Snowflake : voir « Points à valider en test » dans la documentation.
