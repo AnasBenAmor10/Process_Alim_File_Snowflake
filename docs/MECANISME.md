@@ -82,7 +82,7 @@ Une ligne = une règle qui relie des fichiers d'un stage à une table cible.
 | `ON_ERROR` | `ABORT_STATEMENT` (défaut), `CONTINUE` ou `SKIP_FILE` |
 | `ACTIF` | `FALSE` pour désactiver une règle sans la supprimer |
 
-Les colonnes `FREQUENCE`, `YESTERDAY`, `WAREHOUSE`, `ROOT_TASK`, `PLANIFICATION` et `IS_NEW` sont conservées mais ne servent plus : il n'y a plus de tasks générées.
+Les anciennes colonnes `FREQUENCE`, `YESTERDAY`, `WAREHOUSE`, `ROOT_TASK`, `PLANIFICATION` et `IS_NEW` sont supprimées (`01_tables.sql` fait un `DROP COLUMN IF EXISTS`) : il n'y a plus de tasks générées. Le warehouse utilisé est celui de la session de l'appelant.
 
 ## 4. Tables de logs
 
