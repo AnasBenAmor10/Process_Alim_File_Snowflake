@@ -1,192 +1,276 @@
-# Procédure de chargement de fichiers : architecture et mécanisme
-
-Airflow détecte les nouveaux fichiers et en transmet la liste complète, en un seul appel, à la procédure `SP_CHARGER_FICHIERS`. La procédure retrouve les règles de chaque fichier dans une table de paramétrage, charge les fichiers dans la table cible et journalise le résultat. Cette documentation couvre la procédure Snowflake ; la partie Airflow est hors périmètre.
-
-> Le SQL de ce dépôt n'a pas été exécuté sur Snowflake à la rédaction. Les points à valider en test sont listés en section 10.
-
-Tous les objets sont dans `BD_LEGACY_SDD_C3.BSPOC`.
+# Mécanisme de chargement de fichiers (version 2)
 
 ## 1. Vue d'ensemble
 
 ```mermaid
 flowchart TD
-    AF["Airflow<br/>liste de tous les nouveaux fichiers"] -->|"un seul appel, toute la liste"| SP["SP_CHARGER_FICHIERS"]
-    META["META_TABLE_FICHIER<br/>règles : stage, pattern, table, format, mode"] --> SP
-    INFO["INFORMATION_SCHEMA.COLUMNS<br/>colonnes des tables cibles"] --> SP
-    SP -->|COPY INTO| TGT["Tables cibles"]
-    SP -->|"1 ligne par appel"| LR["LOG_RUN"]
-    SP -->|"1 ligne par fichier"| LF["LOG_FICHIER"]
-    SP -->|"JSON, ou exception si échec"| AF
-    LF --> V["V_FICHIERS_CHARGES<br/>fichiers déjà traités"]
-    V -.->|"exclure ce qui est passé"| AF
+    A[Airflow : liste des nouveaux fichiers] --> B[SP_CHARGER_FICHIERS]
+    B --> C{Règle trouvée dans META_CHARGEMENT_FICHIER ?}
+    C -- non ou plusieurs --> X1[NON_RECONNU / AMBIGU]
+    C -- oui --> D{Déjà chargé en APPEND ?}
+    D -- oui --> X2[DEJA_CHARGE]
+    D -- non --> E[Regroupement par table cible]
+    E --> F[SP_CHGT_PREPARER_FICHIER, pour chaque fichier]
+    F --> G{XLSX ?}
+    G -- oui --> H[SP_CHGT_CONVERTIR_XLSX_EN_CSV vers le sous-dossier _conversion_chgt du stage source]
+    G -- non --> I[COPY brut]
+    H --> I
+    I --> J[Contrôles : en-tête, colonnes, types, longueurs, NULL, lignes]
+    J -- erreur --> K[Fichier ERREUR, anomalies dans LOG_CHARGEMENT_ERREUR]
+    J -- ok --> L[Lignes ajoutées à la table temporaire TMP_CHGT_CIBLE]
+    L --> M{Tous les fichiers de la table VALIDE ?}
+    K --> M
+    M -- non --> N[Fichiers valides ANNULE, table finale inchangée]
+    M -- oui --> O[Création de la table si absente]
+    O --> P[BEGIN ; INSERT OVERWRITE ou INSERT depuis TMP_CHGT_CIBLE ; contrôle des comptes ; COMMIT]
+    P -- échec --> Q[ROLLBACK, table finale inchangée, fichiers ERREUR]
+    P -- ok --> R[CHARGE ou CHARGE_AVEC_AVERTISSEMENT]
+    N --> S[Suppression des tables temporaires et des CSV convertis]
+    Q --> S
+    R --> S
+    S --> T[Bilan dans LOG_CHARGEMENT_EXECUTION, JSON rendu à Airflow]
 ```
 
-La procédure est indépendante d'Airflow : elle reçoit une liste et rend un résumé. Elle peut aussi se lancer à la main, pour un test ou un rejeu.
+Principes :
 
-## 2. Contrat de la procédure
+- **La table finale n'est jamais touchée tant que tout n'est pas valide.** Les fichiers sont d'abord chargés et contrôlés dans une table temporaire qui a exactement les types de la table finale.
+- **Tout ou rien par table.** Si un fichier d'une table est en erreur, aucun fichier de cette table n'est écrit (les autres passent `ANNULE`). Les autres tables du même appel sont traitées normalement.
+- **Écriture finale** : `INSERT OVERWRITE INTO <table> SELECT ... FROM TMP_CHGT_CIBLE` (mode `OVERWRITE`) ou `INSERT INTO` (mode `APPEND`), dans une transaction. Le nombre de lignes écrites est comparé au nombre de lignes en table temporaire avant le `COMMIT` ; en cas d'écart, `ROLLBACK`.
+- **Pas de `TRUNCATE`, pas de `SWAP`** : la table finale garde son propriétaire, ses droits, ses commentaires et son historique Time Travel.
+- **Aucune table temporaire ne reste** après l'appel : ce sont des tables `TEMPORARY`, supprimées explicitement en fin de traitement (et de toute façon à la fin de la session).
 
-```sql
-CALL BD_LEGACY_SDD_C3.BSPOC.SP_CHARGER_FICHIERS(
-    P_FICHIERS     => ARRAY_CONSTRUCT('@BD_LEGACY_SDD_C3.BSPOC.STG_CLIENT/clients_20261215.csv',
-                                      '@BD_LEGACY_SDD_C3.BSPOC.STG_COMMANDE/commandes_20261215.csv'),
-    P_DRY_RUN      => FALSE,   -- TRUE : indique ce qui serait chargé, sans rien charger
-    P_ERREUR_SI_KO => TRUE);   -- TRUE : exception si au moins un fichier échoue
-```
+## 2. Objets
 
-**Un seul appel pour toute la liste d'Airflow**, tous stages confondus : tous les fichiers d'un lot sont traités ensemble.
+| Objet | Type | Rôle |
+| --- | --- | --- |
+| `META_CHARGEMENT_FICHIER` | table | Une ligne par règle : quel fichier va dans quelle table, et comment le lire |
+| `LOG_CHARGEMENT_EXECUTION` | table | Une ligne par appel de `SP_CHARGER_FICHIERS` |
+| `LOG_CHARGEMENT_FICHIER` | table | Une ligne par fichier et par appel : statut, comptes de lignes, table créée ou non |
+| `LOG_CHARGEMENT_ERREUR` | table | Une ligne par anomalie : niveau, code, colonne, nombre de lignes, première ligne, exemple de valeur |
+| `FN_CHGT_NORMALISER_NOM` | fonction | Normalise un nom de colonne (majuscules, sans accent, `_`) |
+| `FN_CHGT_LITTERAL` | fonction | Échappe une valeur pour la mettre dans du SQL dynamique |
+| `FN_CHGT_TYPE_SQL` | fonction | Rend le type SQL complet d'une colonne (`NUMBER(10,2)`, `VARCHAR(50)`) |
+| `SP_CHGT_CONVERTIR_XLSX_EN_CSV` | procédure Python | Convertit une feuille XLSX en CSV |
+| `SP_CHGT_PREPARER_FICHIER` | procédure | Lit et contrôle un fichier, remplit la table temporaire |
+| `SP_CHARGER_FICHIERS` | procédure | Point d'entrée : orchestre tout l'appel |
 
-| Paramètre | Rôle |
-| --- | --- |
-| `P_FICHIERS` | `ARRAY` : la liste complète renvoyée par Airflow. Chaque élément porte son stage (voir ci-dessous). Depuis Airflow : `PARSE_JSON('[...]')::ARRAY`. |
-| `P_STAGE` | Facultatif. Stage par défaut pour les éléments donnés en chemin relatif. |
-| `P_DRY_RUN` | Simulation : rapprochement fichier → règle et journalisation (`A_CHARGER`), aucun chargement. |
-| `P_ERREUR_SI_KO` | Si vrai et si le run est `PARTIEL` ou `KO`, la procédure lève l'exception `-20001` après avoir tout journalisé, donc la tâche Airflow passe en échec. |
+## 3. Table de règles `META_CHARGEMENT_FICHIER`
 
-Formes acceptées pour chaque élément de `P_FICHIERS` :
+| Colonne | Défaut | Rôle |
+| --- | --- | --- |
+| `NOM_REGLE` | | Nom lisible de la règle |
+| `NOM_STAGE` | | Stage où arrive le fichier (`@BASE.SCHEMA.STAGE` ou `STAGE`) |
+| `PATTERN_FICHIER` | | Expression régulière sur le chemin du fichier dans le stage |
+| `FORMAT_FICHIER` | `AUTO` | `AUTO` (selon l'extension), `CSV` ou `XLSX` |
+| `SEPARATEUR` | `;` | Séparateur de champs (`TAB` pour tabulation) |
+| `DELIMITEUR_TEXTE` | `"` | Caractère qui entoure les textes |
+| `ENCODAGE` | `UTF8` | Encodage du fichier (`UTF8`, `ISO-8859-1`, `WINDOWS1252`...) |
+| `AVEC_ENTETE` | `TRUE` | Le fichier contient une ligne d'en-tête |
+| `NB_LIGNES_A_IGNORER` | `1` | Lignes ignorées en début de fichier, **en-tête compris**. Exemple : 3 lignes de titre puis l'en-tête = 4 |
+| `NOM_FEUILLE_XLSX` | NULL | Feuille à lire (NULL = première feuille) |
+| `SUPPRIMER_ESPACES` | `TRUE` | Retire les espaces autour des valeurs |
+| `VALEURS_NULL` | `''` | Valeurs lues comme NULL, séparées par `|` (ex. `NULL|N/A`) ; un champ vide est toujours NULL |
+| `SEPARATEUR_DECIMAL` | `.` | `.` ou `,` |
+| `FORMAT_DATE` / `FORMAT_TIMESTAMP` | `AUTO` | Formats Snowflake (`DD/MM/YYYY`...) |
+| `BASE_CIBLE`, `SCHEMA_CIBLE`, `TABLE_CIBLE` | | Table finale |
+| `MODE_CHARGEMENT` | `OVERWRITE` | `OVERWRITE` (remplace le contenu) ou `APPEND` (ajoute) |
+| `CREER_TABLE_SI_ABSENTE` | `TRUE` | Crée la table à partir du fichier si elle n'existe pas |
+| `TYPAGE_CREATION` | `VARCHAR` | À la création : tout en `VARCHAR`, ou `INFERE` (types déduits des valeurs) |
+| `CONTROLE_ORDRE_COLONNES` | `TRUE` | Un ordre de colonnes différent de la table est une erreur |
+| `ACCEPTER_COLONNES_EN_PLUS` | `TRUE` | Colonne en plus = avertissement (TRUE) ou erreur (FALSE) |
+| `ACCEPTER_FICHIER_VIDE` | `FALSE` | Fichier sans ligne de données = succès (TRUE) ou erreur (FALSE) |
+| `SEUIL_LIGNES_REJETEES` | `0` | Lignes illisibles tolérées par `COPY` (avertissement) ; au-delà, erreur |
+| `ACTIF` | `TRUE` | Règle utilisée ou non |
 
-| Forme | Exemple |
-| --- | --- |
-| Chemin complet (recommandé) | `'@BD_LEGACY_SDD_C3.BSPOC.STG_CLIENT/inbox/clients_20261215.csv'` |
-| Objet | `{"stage": "BD_LEGACY_SDD_C3.BSPOC.STG_CLIENT", "fichier": "inbox/clients_20261215.csv"}` |
-| Chemin relatif (avec `P_STAGE`) | `'inbox/clients_20261215.csv'` |
+Un fichier doit correspondre à **une seule** règle active (stage et pattern). Plusieurs règles peuvent viser la même table.
 
-Un élément sans stage exploitable est journalisé `NON_RECONNU`.
+## 4. Déroulé détaillé
 
-**Retour (VARIANT / JSON)** :
+### 4.1 `SP_CHARGER_FICHIERS`
+
+1. Ouvre une ligne `EN_COURS` dans `LOG_CHARGEMENT_EXECUTION` (utilisateur, rôle, entrepôt, paramètres).
+2. Lit la liste : chaîne `@BASE.SCHEMA.STAGE/chemin`, chaîne relative avec `P_STAGE`, ou objet `{"stage": ..., "fichier": ...}`.
+3. Cherche la règle de chaque fichier : `NON_RECONNU` si aucune, `AMBIGU` si plusieurs, `DEJA_CHARGE` si le fichier a déjà été chargé en `APPEND` (sauf `P_FORCER = TRUE`).
+4. Pour chaque table cible :
+   - contrôle la règle (noms d'objets, mode) : `CONFIG_INVALIDE` sinon ;
+   - lit la structure de la table dans `INFORMATION_SCHEMA.COLUMNS` ; table absente et création interdite : `TABLE_ABSENTE` ;
+   - table existante : crée `TMP_CHGT_CIBLE` avec les mêmes colonnes et types ;
+   - appelle `SP_CHGT_PREPARER_FICHIER` pour chaque fichier ;
+   - si un fichier est en erreur : les autres passent `ANNULE`, rien n'est écrit ;
+   - en simulation : les fichiers valides passent `A_CHARGER`, rien n'est écrit ;
+   - sinon : crée la table si besoin, puis `BEGIN`, `INSERT OVERWRITE` / `INSERT`, contrôle des comptes, `COMMIT`. En cas d'échec : `ROLLBACK` et suppression de la table si elle vient d'être créée.
+5. Supprime les tables temporaires et les CSV convertis, écrit le bilan et rend le JSON.
+6. Si `P_ERREUR_SI_KO = TRUE` et que l'appel est `PARTIEL` ou `ECHEC`, lève l'exception `-20001` pour faire échouer la tâche Airflow. Les logs sont déjà écrits.
+
+### 4.2 `SP_CHGT_PREPARER_FICHIER`
+
+1. Détermine le format (`.xlsx`/`.xlsm` = XLSX ; `.xls` refusé avec `FORMAT_NON_SUPPORTE`).
+2. XLSX : appelle la conversion, qui écrit un CSV dans le sous-dossier `_conversion_chgt/<id_execution>/` du stage où se trouve le fichier. Ce sous-dossier est supprimé à la fin de l'appel, même en cas d'erreur, et les fichiers qui s'y trouvent ne sont jamais chargés s'ils sont envoyés par erreur.
+3. `COPY` du fichier **sans en-tête ignoré** dans une table brute `TMP_CHGT_BRUT` (numéro de ligne, nombre de champs, ligne vide, `C1..Cn` en texte). La largeur s'adapte au fichier jusqu'à 3 200 colonnes.
+4. Lit l'en-tête à la ligne `NB_LIGNES_A_IGNORER` (ou, sans en-tête, nomme les colonnes `COL_001...` selon le nombre de champs le plus fréquent).
+5. Compare les colonnes du fichier à celles de la table (par nom si en-tête, par position sinon).
+6. Contrôle toutes les valeurs en un seul passage : conversion de type, longueur, décimales, NULL interdits.
+7. Si tout est bon, insère les lignes converties dans `TMP_CHGT_CIBLE` avec les colonnes techniques et vérifie que toutes les lignes de données sont arrivées.
+8. Écrit les anomalies et la ligne `LOG_CHARGEMENT_FICHIER` (`VALIDE` ou `ERREUR`).
+
+### 4.3 Table absente
+
+Si `CREER_TABLE_SI_ABSENTE = TRUE`, la structure est celle du fichier :
+
+- noms de colonnes : en-tête normalisé (`Date de naissance` → `DATE_DE_NAISSANCE`), ou `COL_001...` sans en-tête ;
+- types : `VARCHAR` partout, ou avec `TYPAGE_CREATION = 'INFERE'` le plus petit type qui accepte **toutes** les valeurs : `NUMBER(38,0)`, `NUMBER(38,s)`, `DATE`, `TIMESTAMP_NTZ`, `BOOLEAN`, sinon `VARCHAR` ;
+- colonnes techniques ajoutées : `NOM_FICHIER`, `NUM_LIGNE_FICHIER`, `ID_EXECUTION`, `DT_INSERT`.
+
+La table n'est créée qu'au moment de l'écriture finale, après les contrôles. Si l'écriture échoue, elle est supprimée.
+
+### 4.4 Colonnes techniques
+
+Si la table finale a des colonnes `NOM_FICHIER`, `NUM_LIGNE_FICHIER`, `ID_EXECUTION` ou `DT_INSERT`, elles sont remplies automatiquement et ne sont pas attendues dans le fichier. `NOM_FICHIER` contient le nom du fichier sans chemin, comme en version 1.
+
+## 5. Cas gérés
+
+| Cas | Niveau | Code anomalie | Statut fichier |
+| --- | --- | --- | --- |
+| Fichier correct | | | `CHARGE` |
+| Fichier correct avec avertissement | AVERTISSEMENT | (voir ci-dessous) | `CHARGE_AVEC_AVERTISSEMENT` |
+| Aucune règle ne correspond | ERREUR | `FICHIER_NON_RECONNU` | `NON_RECONNU` |
+| Plusieurs règles correspondent | ERREUR | `FICHIER_AMBIGU` | `AMBIGU` |
+| Déjà chargé en APPEND | INFO | | `DEJA_CHARGE` |
+| Règle incohérente (nom d'objet, mode, en-tête avec 0 ligne ignorée) | ERREUR | `CONFIG_INVALIDE` | `ERREUR` |
+| Extension `.xls` | ERREUR | `FORMAT_NON_SUPPORTE` | `ERREUR` |
+| Conversion XLSX impossible (feuille absente, fichier abîmé) | ERREUR | `CONVERSION_XLSX` | `ERREUR` |
+| Fichier illisible (encodage, fichier absent du stage) | ERREUR | `LECTURE_FICHIER` | `ERREUR` |
+| Lignes rejetées par `COPY` | AVERTISSEMENT jusqu'au seuil, ERREUR au-delà | `LIGNES_REJETEES` | `CHARGE_AVEC_AVERTISSEMENT` ou `ERREUR` |
+| Plus de 3 200 colonnes | ERREUR | `TROP_DE_COLONNES` | `ERREUR` |
+| En-tête attendu mais fichier trop court | ERREUR | `ENTETE_ABSENTE` | `ERREUR` |
+| Aucune ligne de données | ERREUR (ou INFO si accepté) | `FICHIER_VIDE` | `ERREUR` ou `CHARGE` |
+| Lignes entièrement vides | AVERTISSEMENT | `LIGNES_VIDES` | lignes ignorées |
+| Deux colonnes de même nom dans l'en-tête | ERREUR | `ENTETE_DOUBLON` | `ERREUR` |
+| Colonne d'en-tête sans nom | ERREUR | `COLONNE_SANS_NOM` | `ERREUR` |
+| Lignes avec un nombre de champs différent de l'en-tête | ERREUR | `LIGNES_MAL_FORMEES` | `ERREUR` |
+| Colonne de la table absente du fichier | ERREUR | `COLONNE_MANQUANTE` | `ERREUR` |
+| Colonne absente mais avec valeur par défaut ou auto-incrément | INFO | `COLONNE_OPTIONNELLE_ABSENTE` | non bloquant |
+| Colonne en plus dans le fichier | AVERTISSEMENT (ERREUR si refusé) | `COLONNE_EN_PLUS` | chargé, colonne ignorée |
+| Colonnes dans un autre ordre | ERREUR | `ORDRE_COLONNES_CHANGE` | `ERREUR` |
+| Aucune colonne commune | ERREUR | `AUCUNE_COLONNE_COMMUNE` | `ERREUR` |
+| Valeur non convertible dans le type de la colonne | ERREUR | `TYPE_INCOMPATIBLE` | `ERREUR` |
+| Nombre avec plus de décimales que la colonne | ERREUR | `DECIMALES_EN_TROP` | `ERREUR` |
+| Texte plus long que la colonne | ERREUR | `LONGUEUR_DEPASSEE` | `ERREUR` |
+| Valeur vide dans une colonne NOT NULL | ERREUR | `VALEUR_NULLE_INTERDITE` | `ERREUR` |
+| Lignes perdues entre fichier, table temporaire et table finale | ERREUR | `ECART_LIGNES` | `ERREUR` |
+| Table absente et création interdite | ERREUR | `TABLE_ABSENTE` | `ERREUR` |
+| Table créée par le chargement | INFO | `TABLE_CREEE` / `STRUCTURE_DEFINIE` | `CHARGE` |
+| Échec de la création de la table | ERREUR | `CREATION_TABLE_ECHEC` | `ERREUR` |
+| Échec de l'écriture finale | ERREUR | `INSERTION_ECHEC` | `ERREUR` |
+| Autre fichier de la même table en erreur | | | `ANNULE` |
+| Simulation | | | `A_CHARGER` ou `ERREUR` |
+| Erreur imprévue | ERREUR | `ERREUR_TECHNIQUE` | `ERREUR` |
+
+Chaque anomalie de données indique la colonne, le nombre de lignes concernées, le numéro de la première ligne dans le fichier et un exemple de valeur.
+
+## 6. Statuts
+
+**Fichier** (`LOG_CHARGEMENT_FICHIER.STATUT`) : `EN_COURS`, `VALIDE` (contrôlé, en attente d'écriture), `A_CHARGER` (simulation), `CHARGE`, `CHARGE_AVEC_AVERTISSEMENT`, `ERREUR`, `ANNULE`, `NON_RECONNU`, `AMBIGU`, `DEJA_CHARGE`.
+
+**Exécution** (`LOG_CHARGEMENT_EXECUTION.STATUT`) : `EN_COURS`, `AUCUN_FICHIER`, `SIMULATION_OK`, `SIMULATION_KO`, `SUCCES`, `SUCCES_AVEC_AVERTISSEMENTS`, `PARTIEL` (au moins une table chargée et au moins un fichier en erreur), `ECHEC`.
+
+**Comptes de lignes** dans `LOG_CHARGEMENT_FICHIER` : `NB_LIGNES_FICHIER` (lignes de données lues), `NB_LIGNES_VIDES`, `NB_LIGNES_REJETEES`, `NB_LIGNES_TABLE_TEMPORAIRE`, `NB_LIGNES_TABLE_FINALE`, `ECART_LIGNES`.
+
+## 7. JSON rendu
 
 ```json
-{"run_id": "…", "statut": "OK", "stages": "STAGE_A, STAGE_B", "dry_run": false,
- "nb_fichiers_recus": 3, "nb_charges": 3, "nb_deja_charges": 0,
- "nb_erreurs": 0, "nb_non_reconnus": 0, "nb_ambigus": 0, "total_lignes": 1250}
+{
+  "id_execution": "…", "run_id": "…",
+  "statut": "SUCCES_AVEC_AVERTISSEMENTS", "simulation": false,
+  "nb_fichiers_recus": 3, "nb_fichiers_charges": 2, "nb_fichiers_deja_charges": 0,
+  "nb_fichiers_en_erreur": 1, "nb_fichiers_annules": 0, "nb_fichiers_non_reconnus": 0,
+  "nb_fichiers_ambigus": 0, "nb_avertissements": 1, "nb_lignes_chargees": 1520
+}
 ```
 
-| Statut du run | Signification |
-| --- | --- |
-| `OK` | Tous les fichiers sont chargés (ou déjà chargés) |
-| `PARTIEL` | Au moins un fichier chargé et au moins un en échec, non reconnu ou ambigu |
-| `KO` | Aucun fichier chargé et au moins un problème |
-| `AUCUN_FICHIER` | Liste vide : rien à faire, pas une erreur |
-| `DRY_RUN` | Simulation sans problème |
+Le détail par fichier est dans `LOG_CHARGEMENT_FICHIER` (filtrer sur `ID_EXECUTION`).
 
-## 3. Table de paramétrage `META_TABLE_FICHIER`
+## 8. Droits nécessaires
 
-Une ligne = une règle qui relie des fichiers d'un stage à une table cible.
+La procédure s'exécute avec les droits de l'appelant (`EXECUTE AS CALLER`). Le rôle qui l'appelle a besoin de :
 
-| Colonne | Rôle |
-| --- | --- |
-| `NOM_STAGE` | Stage de la règle (doit être le stage du fichier reçu) |
-| `PATTERN` | Expression régulière du chemin relatif au stage, correspondance complète (par exemple `.*clients_.*\.csv`) |
-| `SCHEMA_BD`, `NOM_TABLE` | Table cible. Les colonnes sont lues dans `INFORMATION_SCHEMA`, dans l'ordre de la table |
-| `MODE_CHARGEMENT` | `TRUNCATE` (défaut, remplacement atomique) ou `APPEND` |
-| `TYPE_FICHIER`, `SEPARATEUR`, `SKIP_HEADER`, `FIELD_OPTIONALLY_ENCLOSED_BY`, `NULL_IF` | Format du fichier |
-| `ON_ERROR` | `ABORT_STATEMENT` (défaut), `CONTINUE` ou `SKIP_FILE` |
-| `ACTIF` | `FALSE` pour désactiver une règle sans la supprimer |
+- `USAGE` sur la base et le schéma `BD_LEGACY_SDD_C3.BSPOC`, et sur les procédures et fonctions ;
+- `SELECT`, `INSERT`, `UPDATE` sur les quatre tables `META_` / `LOG_CHARGEMENT_*` ;
+- `USAGE` (stage externe) ou `READ` (stage interne) sur les stages de dépôt ;
+- pour les XLSX : `WRITE` en plus sur le stage où arrive le fichier, car le CSV converti y est écrit temporairement. Un stage externe en lecture seule ne convient pas pour les XLSX : la conversion échoue (`CONVERSION_XLSX`). Les CSV, eux, se chargent depuis n'importe quel stage lisible ;
+- `CREATE TEMPORARY TABLE` (inclus dans `CREATE TABLE`) sur `BSPOC` ;
+- `SELECT` et `INSERT` sur chaque table finale, et `CREATE TABLE` sur les schémas cibles si la création automatique est utilisée ;
+- l'usage des packages Anaconda (`openpyxl`) pour la procédure Python.
 
-Les anciennes colonnes `FREQUENCE`, `YESTERDAY`, `WAREHOUSE`, `ROOT_TASK`, `PLANIFICATION` et `IS_NEW` sont supprimées (`01_tables.sql` fait un `DROP COLUMN IF EXISTS`) : il n'y a plus de tasks générées. Le warehouse utilisé est celui de la session de l'appelant.
+Pas besoin d'être propriétaire des tables finales : il n'y a plus de `SWAP`.
 
-## 4. Tables de logs
+## 9. Kit de test
 
-**`LOG_RUN`** : une ligne par appel.
-`RUN_ID`, `DT_DEBUT`, `DT_FIN`, `STAGE`, `DRY_RUN`, `NB_FICHIERS_RECUS`, `NB_CHARGES`, `NB_DEJA_CHARGES`, `NB_ERREURS`, `NB_NON_RECONNUS`, `NB_AMBIGUS`, `TOTAL_LIGNES`, `STATUT`, `MESSAGE`.
+Aucun stage n'est créé : en haut des deux scripts, `SET STAGE_TEST` reçoit le nom complet de ton stage existant (interne, accessible en écriture). Les tests ne touchent que son sous-dossier `tests_chargement/` et les règles nommées `TEST ...`.
 
-**`LOG_FICHIER`** : une ligne par fichier reçu.
+1. `tests/01_deposer_fichiers.sql` vide `tests_chargement/` puis y dépose 20 fichiers d'exemple (générés par `tests/generer_jeu_de_test.py`, déjà présents dans `tests/fichiers/`).
+2. `tests/02_executer_tests.sql` crée les tables et règles de test (`TEST_CHGT_*`), lance les 20 cas et affiche :
+   - un tableau attendu / obtenu avec une colonne `RESULTAT` (`OK` ou `KO`) ;
+   - le contenu des tables de test ;
+   - les anomalies et les exécutions.
 
-| Colonne | Contenu |
-| --- | --- |
-| `RUN_ID`, `STAGE`, `NOM_FICHIER` | Rattachement au run, fichier concerné |
-| `TABLE_CIBLE`, `PATTERN` | Table chargée et règle appliquée |
-| `STATUT` | Voir ci-dessous |
-| `LIGNES_PARSEES`, `LIGNES_CHARGEES`, `LIGNES_ERREUR` | Lues dans le résultat du `COPY INTO` |
-| `PREMIERE_ERREUR`, `MESSAGE` | Cause en cas d'échec |
-| `QUERY_ID` | Pour retrouver le `COPY INTO` dans Snowflake |
-| `DT_DEBUT`, `DT_FIN` | Horodatage |
+| N° | Fichier | Cas | Attendu |
+| --- | --- | --- | --- |
+| 01 | `clients_01_ok.csv` | Fichier correct | `CHARGE` |
+| 02 | `clients_02_colonne_manquante.csv` | Colonne de la table absente du fichier | `ERREUR`, `COLONNE_MANQUANTE` |
+| 03 | `clients_03_colonne_en_plus.csv` | Colonne en plus | `CHARGE_AVEC_AVERTISSEMENT`, `COLONNE_EN_PLUS` |
+| 04 | `clients_04_ordre_change.csv` | Colonnes dans un autre ordre | `ERREUR`, `ORDRE_COLONNES_CHANGE` |
+| 05 | `clients_05_type_change.csv` | Valeurs incompatibles avec le type | `ERREUR`, `TYPE_INCOMPATIBLE` |
+| 06 | `clients_06_vide.csv` | En-tête seul | `ERREUR`, `FICHIER_VIDE` |
+| 07 | `clients_07_valeur_nulle.csv` | Vide dans une colonne NOT NULL | `ERREUR`, `VALEUR_NULLE_INTERDITE` |
+| 08 | `clients_08_lignes_mal_formees.csv` | Nombre de champs incohérent | `ERREUR`, `LIGNES_MAL_FORMEES` |
+| 09 | `clients_09_longueur.csv` | Texte plus long que la colonne | `ERREUR`, `LONGUEUR_DEPASSEE` |
+| 10 | `clients_10_decimales.csv` | Plus de décimales que la colonne | `ERREUR`, `DECIMALES_EN_TROP` |
+| 11 | `clients_11_entete_libre_ligne_vide.csv` | En-tête avec accents, espaces, BOM, et lignes vides | `CHARGE_AVEC_AVERTISSEMENT`, `LIGNES_VIDES` |
+| 12 | `clients_12a_ok.csv` + `clients_12b_ko.csv` | Même table, un fichier bon et un mauvais | `ANNULE` + `ERREUR` |
+| 13 | `produits_13_table_absente.csv` | Table absente, types déduits | `CHARGE`, `TABLE_CREEE` |
+| 14 | `ventes_14_xlsx_avec_titre.xlsx` | XLSX avec titre avant l'en-tête | `CHARGE`, `TABLE_CREEE` |
+| 15 | `ventes_15_feuille_absente.xlsx` | Feuille demandée absente | `ERREUR`, `CONVERSION_XLSX` |
+| 16 | `stock_16_sans_entete.csv` | Sans en-tête, par position, chemin relatif | `CHARGE` |
+| 17 | `mouvements_17_append.csv` | APPEND appelé deux fois | `CHARGE` puis `DEJA_CHARGE` |
+| 18 | `inconnu_18.txt` | Aucune règle | `NON_RECONNU` |
+| 19 | `clients_19_simulation.csv` | Simulation | `A_CHARGER`, table inchangée |
 
-| Statut fichier | Signification |
-| --- | --- |
-| `CHARGE` | Chargé correctement |
-| `CHARGE_PARTIEL` | Chargé avec des lignes rejetées (`ON_ERROR = CONTINUE` ou `SKIP_FILE`) |
-| `DEJA_CHARGE` | Ignoré car déjà chargé (mode `APPEND`) |
-| `ERREUR` | Échec du chargement |
-| `ANNULE` | Chargé dans la copie temporaire mais table non remplacée, car un autre fichier de la même table a échoué |
-| `NON_RECONNU` | Aucune règle active ne correspond |
-| `AMBIGU` | Plusieurs règles correspondent : le fichier est refusé |
-| `A_CHARGER` | Simulation (`P_DRY_RUN`) |
+En fin de script, un appel commenté vérifie le comportement Airflow : avec `P_ERREUR_SI_KO = TRUE`, il doit lever l'erreur `-20001` après avoir tout journalisé.
 
-La vue `V_FICHIERS_CHARGES` liste les fichiers `CHARGE`, `CHARGE_PARTIEL` ou `DEJA_CHARGE` : Airflow peut l'utiliser pour ne pas renvoyer ce qui est déjà passé.
+## 10. Migration depuis la version 1
 
-## 5. Déroulement d'un appel
+`sql/06_migration_v1_vers_v2.sql` :
 
-1. **Validation.** Liste non nulle, sinon exception `-20002`. Création de la ligne `LOG_RUN` (`EN_COURS`).
-2. **Liste reçue.** Chaque élément est décomposé en (stage, fichier), puis dédoublonné et nettoyé (espaces, `/` initial). Les fichiers de tous les stages sont traités dans le même run.
-3. **Rapprochement fichier → règle.** Un fichier correspond à une règle si son stage est celui de la règle et si `REGEXP_LIKE(fichier, PATTERN)`, pour les règles `ACTIF`.
-   - 0 règle : `NON_RECONNU`, non chargé.
-   - plus d'une règle : `AMBIGU`, non chargé (jamais chargé dans deux tables).
-4. **Regroupement par table cible**, puis par règle (stage + pattern + format).
-5. **Pour chaque table cible**, en isolation (une erreur sur une table n'arrête pas les autres) :
-   - les colonnes sont lues dans `INFORMATION_SCHEMA` (table absente : tous ses fichiers en `ERREUR`) ;
-   - **mode `TRUNCATE`** : création d'une copie vide `<table>_STG_<run>` (`CREATE TABLE ... LIKE ... COPY GRANTS`), chargement dedans ;
-   - **mode `APPEND`** : chargement directement dans la table, `COPY INTO` standard (un fichier déjà chargé est ignoré et marqué `DEJA_CHARGE`) ;
-   - le chargement est un `COPY INTO ... FILES = (liste exacte)`, par paquets de 1000 fichiers : seuls les fichiers envoyés par Airflow sont lus ;
-   - le résultat du `COPY INTO` (une ligne par fichier) est lu avec `RESULT_SCAN` pour alimenter les compteurs de lignes.
-6. **Fin de table, mode `TRUNCATE`.** Si aucun fichier n'est en `ERREUR` : `ALTER TABLE ... SWAP WITH ...`, la table cible est remplacée d'un coup. Sinon : la table cible n'est pas touchée, les fichiers déjà chargés dans la copie passent en `ANNULE`. La copie temporaire est supprimée dans les deux cas.
-7. **Journalisation** des fichiers de la table dans `LOG_FICHIER`.
-8. **Clôture.** Calcul des compteurs et du statut, mise à jour de `LOG_RUN`. Si `P_ERREUR_SI_KO` et statut `PARTIEL` ou `KO` : exception `-20001`. Sinon retour du JSON.
+- reprend les règles de `META_TABLE_FICHIER` (`TRUNCATE`/`FULL` → `OVERWRITE`, `SKIP_HEADER` → `NB_LIGNES_A_IGNORER` avec `AVEC_ENTETE = SKIP_HEADER > 0`, création automatique désactivée) ;
+- reprend l'historique `LOG_FICHIER` des fichiers chargés, pour que la détection `DEJA_CHARGE` continue de fonctionner ;
+- ne supprime pas les anciennes tables.
 
-Une erreur SQL inattendue ferme le `LOG_RUN` en `KO` (avec le message) puis relance l'erreur.
+À relire après migration : les règles où `SKIP_HEADER > 1` (titre au-dessus de l'en-tête ou plusieurs en-têtes) et `NULL_IF`.
 
-## 6. Modes de chargement
+## 11. Limites connues
 
-| Mode | Chargement | En cas d'échec |
-| --- | --- | --- |
-| `TRUNCATE` (défaut) | Charge dans une copie vide, puis `SWAP` avec la table cible | La table cible reste intacte (ancienne version) |
-| `APPEND` | `COPY INTO` direct, `FORCE = FALSE` | Dépend de `ON_ERROR` ; un fichier déjà chargé n'est jamais rechargé (suivi Snowflake, 64 jours) |
+- Un fichier sans en-tête dont les lignes de données se terminent par un séparateur est vu comme ayant une colonne de plus sur certaines lignes : `LIGNES_MAL_FORMEES`.
+- `NB_LIGNES_TABLE_FINALE` d'un fichier est le nombre de ses lignes en table temporaire ; le contrôle exact des lignes écrites se fait sur la table entière (somme des fichiers).
+- En mode `OVERWRITE` avec plusieurs fichiers pour la même table dans un appel, la table finale contient l'union de ces fichiers.
+- Les formats `.xls` (Excel 97-2003) ne sont pas lus : à convertir en `.xlsx` en amont.
+- Les formules XLSX sont lues par leur dernière valeur enregistrée dans le fichier.
+- XLSX sur un stage externe ou en lecture seule : non pris en charge, car le CSV converti est écrit dans le stage source.
+- Si une règle réelle a un pattern très large sur le stage de test (par exemple `.*[.]csv`), les fichiers de `tests_chargement/` correspondent aussi à cette règle et ressortent `AMBIGU` : utiliser des patterns précis, ou un stage sans règle trop large.
+- Si Airflow liste le stage pendant un appel, il peut voir les CSV de `_conversion_chgt/` : la procédure les ignore, mais il vaut mieux les exclure côté Airflow.
 
-En mode `TRUNCATE`, seules les tables qui reçoivent au moins un fichier sont remplacées. La table est remplacée par le contenu des fichiers de l'appel : Airflow doit donc envoyer **tous** les fichiers du jeu de données de la table dans le même appel.
+## 12. Points à valider en test
 
-## 7. Gestion des erreurs
+Le SQL a été relu et analysé syntaxiquement (analyseur sqlglot, dialecte Snowflake, y compris les requêtes dynamiques reconstruites), et la conversion XLSX a été testée en Python hors Snowflake. Il n'a pas encore été exécuté sur Snowflake. Points à surveiller au premier passage du kit de test :
 
-| Situation | Comportement |
-| --- | --- |
-| `ON_ERROR = ABORT_STATEMENT` (défaut) | Le premier problème dans un paquet fait échouer son `COPY INTO` : fichiers du paquet en `ERREUR`, avec le message Snowflake |
-| `ON_ERROR = CONTINUE` / `SKIP_FILE` | Les lignes ou fichiers fautifs sont ignorés, le reste est chargé (`CHARGE_PARTIEL` ou `ERREUR` par fichier) |
-| Un fichier en erreur, mode `TRUNCATE` | La table n'est pas remplacée ; ses autres fichiers passent en `ANNULE` |
-| Table cible introuvable, configuration incohérente | Tous les fichiers de la table en `ERREUR` ; les autres tables continuent |
-| Fichier absent du stage | Selon `ON_ERROR`, le `COPY INTO` échoue ou signale le fichier en `ERREUR` |
-
-## 8. Prérequis et droits
-
-La procédure s'exécute avec les droits de l'appelant (`EXECUTE AS CALLER`).
-
-| Objet | Droit nécessaire |
-| --- | --- |
-| `META_TABLE_FICHIER`, `LOG_RUN`, `LOG_FICHIER` | `SELECT`, `INSERT`, `UPDATE` |
-| Procédure | `USAGE` |
-| Tables cibles | `INSERT`, `SELECT`, et `OWNERSHIP` en mode `TRUNCATE` (l'`ALTER TABLE ... SWAP` l'exige) |
-| Schéma des tables cibles | `CREATE TABLE` (copie temporaire) |
-| Stage | `USAGE` / `READ` |
-| Warehouse | `USAGE` |
-
-Prérequis sur les tables cibles : colonnes dans l'ordre du fichier, suivies de `NOM_FICHIER` et `DT_INSERT`.
-
-## 9. Mise en place
-
-1. Exécuter `sql/01_tables.sql` puis `sql/02_procedure_sp_charger_fichiers.sql`.
-2. Insérer une règle dans `META_TABLE_FICHIER` (exemple dans `sql/03_exemple_utilisation.sql`).
-3. Tester en `P_DRY_RUN = TRUE`, puis avec un vrai fichier.
-4. Brancher l'appel dans Airflow : liste JSON en entrée, JSON ou exception en sortie.
-
-## 10. Points à valider en test
-
-- **`SWAP` et droits.** `SWAP` échange aussi les droits des deux tables ; la copie est créée avec `COPY GRANTS` pour que la table cible garde les siens. Vérifier que les droits sont bien conservés après un remplacement.
-- **Objets liés à la table.** Streams, tables dynamiques ou clones qui pointent sur la table cible ne suivent pas toujours un `SWAP`. À vérifier s'il en existe.
-- **Type de table.** `LIKE` reprend la structure ; vérifier que la table cible garde son type (permanente ou transitoire) après remplacement.
-- **Résultat du `COPY INTO`.** La lecture par `RESULT_SCAN` suppose les sept premières colonnes habituelles (`file`, `status`, `rows_parsed`, `rows_loaded`, `error_limit`, `errors_seen`, `first_error`). Quand aucun fichier n'est traité, le résultat n'a qu'une colonne : le cas est géré, à confirmer.
-- **Nom de fichier dans le résultat.** Le rapprochement se fait par fin de chemin (`ENDS_WITH`) entre le chemin retourné par Snowflake et le chemin reçu.
-- **Exception vue par Airflow.** Le message de l'exception `-20001` est fixe ; l'identifiant du run se retrouve dans `LOG_RUN` (dernier run du stage).
-
-## 11. Limites et évolutions
-
-- Une table qui reçoit des fichiers de plusieurs règles doit avoir le même `MODE_CHARGEMENT` pour ces règles.
-- Le chargement se fait table par table (séquentiel) sur le warehouse de l'appelant.
-- Les colonnes sont lues par position ; les formats de date sont ceux par défaut de Snowflake (une colonne `DATE_FORMAT` dans le paramétrage serait la suite logique).
-- Évolutions possibles : mode `MERGE` vers une table finale, archivage ou suppression des fichiers du stage après chargement, alerte par email sur statut `KO`.
+- `FOR ... IN <resultset>` et `EXECUTE IMMEDIATE ... USING` dans la procédure principale ;
+- `CALL` d'une procédure avec variables liées, puis lecture du retour par `RESULT_SCAN(LAST_QUERY_ID())` ;
+- transactions explicites (`BEGIN TRANSACTION` / `COMMIT` / `ROLLBACK`) dans une procédure aux droits de l'appelant ;
+- tables `TEMPORARY` partagées entre procédures imbriquées (même session) ;
+- `get_stream` / `put_stream` dans la procédure Python et dans la procédure anonyme du kit de test ;
+- `METADATA$FILE_ROW_NUMBER` et lignes entièrement vides dans `COPY` ;
+- `NULL_IF = ()` et `EMPTY_FIELD_AS_NULL = FALSE` ;
+- `MODE()`, `LISTAGG ... OVER` ;
+- `REMOVE` dans une procédure, sur le sous-dossier `_conversion_chgt/` du stage source ;
+- `EXECUTE IMMEDIATE $variable` et appel de procédure anonyme avec argument dans `tests/01`.
+- fichiers avec BOM UTF-8 et en-tête contenant un séparateur entre guillemets.
