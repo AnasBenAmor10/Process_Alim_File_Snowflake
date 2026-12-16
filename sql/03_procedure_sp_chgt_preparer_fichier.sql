@@ -178,8 +178,10 @@ BEGIN
         v_stage_lu   := P_STAGE;
         v_fichier_lu := P_FICHIER;
         IF (v_format = 'XLSX') THEN
-            v_stage_lu      := 'BD_LEGACY_SDD_C3.BSPOC.STG_CHARGEMENT_CONVERSION';
-            v_fichier_lu    := P_ID_EXECUTION || '/' || P_FICHIER || '.csv';
+            -- CSV écrit dans un sous-dossier temporaire du stage source, supprimé en fin d'appel
+            -- par SP_CHARGER_FICHIERS (le rôle doit avoir le droit d'écrire sur ce stage)
+            v_stage_lu      := P_STAGE;
+            v_fichier_lu    := '_conversion_chgt/' || P_ID_EXECUTION || '/' || P_FICHIER || '.csv';
             v_chemin_source := '@' || P_STAGE || '/' || P_FICHIER;
             v_chemin_csv    := '@' || v_stage_lu || '/' || v_fichier_lu;
             BEGIN

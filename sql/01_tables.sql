@@ -5,10 +5,9 @@
 --   LOG_CHARGEMENT_EXECUTION   : une ligne par appel de SP_CHARGER_FICHIERS
 --   LOG_CHARGEMENT_FICHIER     : une ligne par fichier reçu (lignes du fichier vs lignes chargées)
 --   LOG_CHARGEMENT_ERREUR      : une ligne par anomalie (ERREUR, AVERTISSEMENT, INFO)
---   STG_CHARGEMENT_CONVERSION  : stage interne des CSV issus des fichiers XLSX
 --   FN_CHGT_NORMALISER_NOM, FN_CHGT_LITTERAL, FN_CHGT_TYPE_SQL : fonctions utilitaires
 --
--- Script rejouable : CREATE ... IF NOT EXISTS pour les tables et le stage, OR REPLACE pour le reste.
+-- Script rejouable : CREATE ... IF NOT EXISTS pour les tables, OR REPLACE pour le reste.
 -- =====================================================================
 USE DATABASE BD_LEGACY_SDD_C3;
 USE SCHEMA BSPOC;
@@ -127,13 +126,7 @@ CREATE TABLE IF NOT EXISTS BD_LEGACY_SDD_C3.BSPOC.LOG_CHARGEMENT_ERREUR (
 );
 
 -- ---------------------------------------------------------------------
--- 3. Stage interne des fichiers XLSX convertis en CSV (dossier de l'appel supprimé en fin d'appel)
--- ---------------------------------------------------------------------
-CREATE STAGE IF NOT EXISTS BD_LEGACY_SDD_C3.BSPOC.STG_CHARGEMENT_CONVERSION
-    COMMENT = 'CSV temporaires issus des XLSX (SP_CHGT_CONVERTIR_XLSX_EN_CSV), un dossier par ID_EXECUTION';
-
--- ---------------------------------------------------------------------
--- 4. Fonctions utilitaires
+-- 3. Fonctions utilitaires
 -- ---------------------------------------------------------------------
 -- Nom de colonne normalisé : majuscules, sans accent, caractères spéciaux -> _, préfixe C_ s'il commence
 -- par un chiffre. Appliqué des deux côtés (en-tête du fichier et colonnes de la table) pour les comparer.

@@ -3,7 +3,7 @@
 --
 -- Appelée par SP_CHGT_PREPARER_FICHIER quand le fichier reçu est un XLSX (ou XLSM).
 -- Entrée  : P_FICHIER_SOURCE '@BD.SCHEMA.STAGE/chemin/fichier.xlsx'
---           P_FICHIER_CIBLE  '@BD.SCHEMA.STAGE/chemin/fichier.csv' (en pratique STG_CHARGEMENT_CONVERSION)
+--           P_FICHIER_CIBLE  '@BD.SCHEMA.STAGE/chemin/fichier.csv' (en pratique : sous-dossier _conversion_chgt/<id_execution>/ du stage source)
 --           P_NOM_FEUILLE    feuille à lire (NULL = première feuille)
 -- Sortie  : VARIANT {statut, feuille, nb_lignes, nb_colonnes, fichier_csv}
 --           Exception si le fichier est illisible ou si la feuille n'existe pas.

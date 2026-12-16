@@ -30,3 +30,7 @@ Refonte demandée par le tech lead.
 **Procédure**
 - `SP_CHARGER_FICHIERS` garde son nom et ses quatre premiers paramètres ; nouveau paramètre `P_FORCER`. Le JSON rendu garde la clé `run_id`.
 - Jeu de test complet dans `tests/`, script de migration `sql/06`.
+
+**Stages**
+- Aucun stage n'est créé par les scripts. Les CSV issus des XLSX sont écrits dans le sous-dossier `_conversion_chgt/<id_execution>/` du stage source et supprimés en fin d'appel.
+- Le jeu de test utilise un stage existant, renseigné dans `SET STAGE_TEST`, et seulement son sous-dossier `tests_chargement/`.

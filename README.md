@@ -28,7 +28,7 @@ Le tableau complet des contrôles et des codes d'anomalie est dans [`docs/MECANI
 | Fichier | Rôle |
 | --- | --- |
 | [`docs/MECANISME.md`](docs/MECANISME.md) | Architecture, déroulé, contrôles, statuts, codes d'anomalie, droits, points à valider |
-| [`sql/01_tables.sql`](sql/01_tables.sql) | `META_CHARGEMENT_FICHIER` (règles), `LOG_CHARGEMENT_EXECUTION`, `LOG_CHARGEMENT_FICHIER`, `LOG_CHARGEMENT_ERREUR`, stage de conversion, fonctions utilitaires |
+| [`sql/01_tables.sql`](sql/01_tables.sql) | `META_CHARGEMENT_FICHIER` (règles), `LOG_CHARGEMENT_EXECUTION`, `LOG_CHARGEMENT_FICHIER`, `LOG_CHARGEMENT_ERREUR`, fonctions utilitaires (aucun stage créé) |
 | [`sql/02_procedure_sp_chgt_convertir_xlsx_en_csv.sql`](sql/02_procedure_sp_chgt_convertir_xlsx_en_csv.sql) | `SP_CHGT_CONVERTIR_XLSX_EN_CSV` (Python, openpyxl) |
 | [`sql/03_procedure_sp_chgt_preparer_fichier.sql`](sql/03_procedure_sp_chgt_preparer_fichier.sql) | `SP_CHGT_PREPARER_FICHIER` : lecture, contrôles, chargement en table temporaire |
 | [`sql/04_procedure_sp_charger_fichiers.sql`](sql/04_procedure_sp_charger_fichiers.sql) | `SP_CHARGER_FICHIERS` : point d'entrée appelé par Airflow |
@@ -53,9 +53,9 @@ Même nom et mêmes quatre premiers paramètres qu'en version 1 : l'appel Airflo
 
 ## Mise en place
 
-1. Exécuter dans l'ordre `sql/01` à `sql/04` (le rôle doit pouvoir créer une procédure Python avec le package `openpyxl`).
+1. Exécuter dans l'ordre `sql/01` à `sql/04` (le rôle doit pouvoir créer une procédure Python avec le package `openpyxl`). Aucun stage n'est créé : les règles pointent vers tes stages existants. Pour les XLSX, le rôle doit pouvoir écrire sur le stage source (voir la documentation).
 2. Version 1 déjà en place : exécuter `sql/06_migration_v1_vers_v2.sql`, puis relire les règles reprises.
-3. Lancer le jeu de test : `tests/01_deposer_fichiers.sql`, puis `tests/02_executer_tests.sql` ; la colonne `RESULTAT` doit valoir `OK` sur tous les cas.
+3. Lancer le jeu de test : renseigner ton stage existant dans `SET STAGE_TEST` en haut de `tests/01_deposer_fichiers.sql` et de `tests/02_executer_tests.sql`, puis les exécuter dans cet ordre ; la colonne `RESULTAT` doit valoir `OK` sur tous les cas. Les tests n'utilisent que le sous-dossier `tests_chargement/` du stage.
 4. Déclarer les règles réelles (voir `sql/05`), faire une simulation (`P_DRY_RUN = TRUE`), puis un vrai chargement.
 
 Le SQL a été relu et analysé syntaxiquement, mais pas encore exécuté sur Snowflake : voir « Points à valider en test » dans la documentation.

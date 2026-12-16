@@ -12,7 +12,7 @@ flowchart TD
     D -- non --> E[Regroupement par table cible]
     E --> F[SP_CHGT_PREPARER_FICHIER, pour chaque fichier]
     F --> G{XLSX ?}
-    G -- oui --> H[SP_CHGT_CONVERTIR_XLSX_EN_CSV vers STG_CHARGEMENT_CONVERSION]
+    G -- oui --> H[SP_CHGT_CONVERTIR_XLSX_EN_CSV vers le sous-dossier _conversion_chgt du stage source]
     G -- non --> I[COPY brut]
     H --> I
     I --> J[Contrôles : en-tête, colonnes, types, longueurs, NULL, lignes]
@@ -47,7 +47,6 @@ Principes :
 | `LOG_CHARGEMENT_EXECUTION` | table | Une ligne par appel de `SP_CHARGER_FICHIERS` |
 | `LOG_CHARGEMENT_FICHIER` | table | Une ligne par fichier et par appel : statut, comptes de lignes, table créée ou non |
 | `LOG_CHARGEMENT_ERREUR` | table | Une ligne par anomalie : niveau, code, colonne, nombre de lignes, première ligne, exemple de valeur |
-| `STG_CHARGEMENT_CONVERSION` | stage interne | CSV issus des XLSX, supprimés en fin d'appel |
 | `FN_CHGT_NORMALISER_NOM` | fonction | Normalise un nom de colonne (majuscules, sans accent, `_`) |
 | `FN_CHGT_LITTERAL` | fonction | Échappe une valeur pour la mettre dans du SQL dynamique |
 | `FN_CHGT_TYPE_SQL` | fonction | Rend le type SQL complet d'une colonne (`NUMBER(10,2)`, `VARCHAR(50)`) |
@@ -106,7 +105,7 @@ Un fichier doit correspondre à **une seule** règle active (stage et pattern). 
 ### 4.2 `SP_CHGT_PREPARER_FICHIER`
 
 1. Détermine le format (`.xlsx`/`.xlsm` = XLSX ; `.xls` refusé avec `FORMAT_NON_SUPPORTE`).
-2. XLSX : appelle la conversion, qui écrit un CSV dans `STG_CHARGEMENT_CONVERSION/<id_execution>/`.
+2. XLSX : appelle la conversion, qui écrit un CSV dans le sous-dossier `_conversion_chgt/<id_execution>/` du stage où se trouve le fichier. Ce sous-dossier est supprimé à la fin de l'appel, même en cas d'erreur, et les fichiers qui s'y trouvent ne sont jamais chargés s'ils sont envoyés par erreur.
 3. `COPY` du fichier **sans en-tête ignoré** dans une table brute `TMP_CHGT_BRUT` (numéro de ligne, nombre de champs, ligne vide, `C1..Cn` en texte). La largeur s'adapte au fichier jusqu'à 3 200 colonnes.
 4. Lit l'en-tête à la ligne `NB_LIGNES_A_IGNORER` (ou, sans en-tête, nomme les colonnes `COL_001...` selon le nombre de champs le plus fréquent).
 5. Compare les colonnes du fichier à celles de la table (par nom si en-tête, par position sinon).
@@ -197,7 +196,8 @@ La procédure s'exécute avec les droits de l'appelant (`EXECUTE AS CALLER`). Le
 
 - `USAGE` sur la base et le schéma `BD_LEGACY_SDD_C3.BSPOC`, et sur les procédures et fonctions ;
 - `SELECT`, `INSERT`, `UPDATE` sur les quatre tables `META_` / `LOG_CHARGEMENT_*` ;
-- `USAGE` (stage externe) ou `READ` (stage interne) sur les stages de dépôt, `READ` et `WRITE` sur `STG_CHARGEMENT_CONVERSION` ;
+- `USAGE` (stage externe) ou `READ` (stage interne) sur les stages de dépôt ;
+- pour les XLSX : `WRITE` en plus sur le stage où arrive le fichier, car le CSV converti y est écrit temporairement. Un stage externe en lecture seule ne convient pas pour les XLSX : la conversion échoue (`CONVERSION_XLSX`). Les CSV, eux, se chargent depuis n'importe quel stage lisible ;
 - `CREATE TEMPORARY TABLE` (inclus dans `CREATE TABLE`) sur `BSPOC` ;
 - `SELECT` et `INSERT` sur chaque table finale, et `CREATE TABLE` sur les schémas cibles si la création automatique est utilisée ;
 - l'usage des packages Anaconda (`openpyxl`) pour la procédure Python.
@@ -206,7 +206,9 @@ Pas besoin d'être propriétaire des tables finales : il n'y a plus de `SWAP`.
 
 ## 9. Kit de test
 
-1. `tests/01_deposer_fichiers.sql` crée le stage `STG_TEST_CHARGEMENT` et y dépose 20 fichiers d'exemple (générés par `tests/generer_jeu_de_test.py`, déjà présents dans `tests/fichiers/`).
+Aucun stage n'est créé : en haut des deux scripts, `SET STAGE_TEST` reçoit le nom complet de ton stage existant (interne, accessible en écriture). Les tests ne touchent que son sous-dossier `tests_chargement/` et les règles nommées `TEST ...`.
+
+1. `tests/01_deposer_fichiers.sql` vide `tests_chargement/` puis y dépose 20 fichiers d'exemple (générés par `tests/generer_jeu_de_test.py`, déjà présents dans `tests/fichiers/`).
 2. `tests/02_executer_tests.sql` crée les tables et règles de test (`TEST_CHGT_*`), lance les 20 cas et affiche :
    - un tableau attendu / obtenu avec une colonne `RESULTAT` (`OK` ou `KO`) ;
    - le contenu des tables de test ;
@@ -253,6 +255,9 @@ En fin de script, un appel commenté vérifie le comportement Airflow : avec `P_
 - En mode `OVERWRITE` avec plusieurs fichiers pour la même table dans un appel, la table finale contient l'union de ces fichiers.
 - Les formats `.xls` (Excel 97-2003) ne sont pas lus : à convertir en `.xlsx` en amont.
 - Les formules XLSX sont lues par leur dernière valeur enregistrée dans le fichier.
+- XLSX sur un stage externe ou en lecture seule : non pris en charge, car le CSV converti est écrit dans le stage source.
+- Si une règle réelle a un pattern très large sur le stage de test (par exemple `.*[.]csv`), les fichiers de `tests_chargement/` correspondent aussi à cette règle et ressortent `AMBIGU` : utiliser des patterns précis, ou un stage sans règle trop large.
+- Si Airflow liste le stage pendant un appel, il peut voir les CSV de `_conversion_chgt/` : la procédure les ignore, mais il vaut mieux les exclure côté Airflow.
 
 ## 12. Points à valider en test
 
@@ -266,5 +271,6 @@ Le SQL a été relu et analysé syntaxiquement (analyseur sqlglot, dialecte Snow
 - `METADATA$FILE_ROW_NUMBER` et lignes entièrement vides dans `COPY` ;
 - `NULL_IF = ()` et `EMPTY_FIELD_AS_NULL = FALSE` ;
 - `MODE()`, `LISTAGG ... OVER` ;
-- `REMOVE` dans une procédure ;
+- `REMOVE` dans une procédure, sur le sous-dossier `_conversion_chgt/` du stage source ;
+- `EXECUTE IMMEDIATE $variable` et appel de procédure anonyme avec argument dans `tests/01`.
 - fichiers avec BOM UTF-8 et en-tête contenant un séparateur entre guillemets.

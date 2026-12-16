@@ -1,8 +1,9 @@
 """
 Génère le jeu de test du mécanisme de chargement :
   - tests/fichiers/*            : les fichiers d'exemple (un par cas), à déposer à la main si besoin
-  - tests/01_deposer_fichiers.sql : script Snowflake qui dépose ces mêmes fichiers sur le stage de test
-                                    (procédure Python anonyme, contenu embarqué en base64)
+  - tests/01_deposer_fichiers.sql : script Snowflake qui dépose ces mêmes fichiers dans le sous-dossier
+                                    tests_chargement/ d'un stage existant (procédure Python anonyme,
+                                    contenu embarqué en base64). Aucun stage n'est créé.
 Relancer après toute modification :  python3 tests/generer_jeu_de_test.py
 """
 import base64, io, os
@@ -11,7 +12,7 @@ from openpyxl import Workbook
 
 ICI = os.path.dirname(os.path.abspath(__file__))
 DOSSIER = os.path.join(ICI, 'fichiers')
-STAGE = 'BD_LEGACY_SDD_C3.BSPOC.STG_TEST_CHARGEMENT'
+SOUS_DOSSIER = 'tests_chargement'   # seul dossier du stage touché par les tests
 
 ENTETE = 'ID;NOM;DATE_NAISSANCE;MONTANT'
 fichiers = {
@@ -78,16 +79,25 @@ for nom, data in contenus.items():
 
 lignes_py = ',\n'.join(f"        '{nom}': '{base64.b64encode(data).decode()}'" for nom, data in sorted(contenus.items()))
 sql = f"""-- =====================================================================
--- TESTS 01 - Dépôt des fichiers de test sur le stage {STAGE}
+-- TESTS 01 - Dépôt des fichiers de test dans le sous-dossier {SOUS_DOSSIER}/ d'un stage existant
 -- Fichier généré par tests/generer_jeu_de_test.py : ne pas modifier à la main.
 -- Les mêmes fichiers sont dans tests/fichiers/ (dépôt manuel possible via Snowsight ou PUT).
+--
+-- Aucun stage n'est créé. Seul le sous-dossier {SOUS_DOSSIER}/ est vidé puis rempli :
+-- le reste du stage n'est pas touché.
 -- =====================================================================
-CREATE STAGE IF NOT EXISTS {STAGE}
-    COMMENT = 'Fichiers du jeu de test de SP_CHARGER_FICHIERS';
 
-REMOVE @{STAGE};
+-- >>> À RENSEIGNER : ton stage existant (interne, nom complet, sans @). Même valeur dans tests/02.
+SET STAGE_TEST = 'BD_LEGACY_SDD_C3.BSPOC.MON_STAGE_EXISTANT';
 
-WITH DEPOSER_FICHIERS_TEST AS PROCEDURE()
+SET STAGE_TEST_N = (SELECT UPPER(LTRIM(TRIM($STAGE_TEST), '@')));
+SET ORDRE_REMOVE = (SELECT 'REMOVE @' || $STAGE_TEST_N || '/{SOUS_DOSSIER}/');
+SET ORDRE_LIST   = (SELECT 'LIST @' || $STAGE_TEST_N || '/{SOUS_DOSSIER}/');
+
+-- Vide uniquement le sous-dossier {SOUS_DOSSIER}/
+EXECUTE IMMEDIATE $ORDRE_REMOVE;
+
+WITH DEPOSER_FICHIERS_TEST AS PROCEDURE(P_STAGE VARCHAR)
 RETURNS VARIANT
 LANGUAGE PYTHON
 RUNTIME_VERSION = '3.11'
@@ -97,18 +107,18 @@ AS
 $$
 import base64, io
 
-def deposer(session):
+def deposer(session, stage):
     fichiers = {{
 {lignes_py}
     }}
     for nom, contenu in fichiers.items():
-        session.file.put_stream(io.BytesIO(base64.b64decode(contenu)), '@{STAGE}/' + nom,
+        session.file.put_stream(io.BytesIO(base64.b64decode(contenu)), '@' + stage + '/{SOUS_DOSSIER}/' + nom,
                                 auto_compress=False, overwrite=True)
     return {{'nb_fichiers': len(fichiers), 'fichiers': sorted(fichiers)}}
 $$
-CALL DEPOSER_FICHIERS_TEST();
+CALL DEPOSER_FICHIERS_TEST($STAGE_TEST_N);
 
-LIST @{STAGE};   -- {len(contenus)} fichiers attendus
+EXECUTE IMMEDIATE $ORDRE_LIST;   -- {len(contenus)} fichiers attendus
 """
 with open(os.path.join(ICI, '01_deposer_fichiers.sql'), 'w', encoding='utf-8') as f:
     f.write(sql)

@@ -83,6 +83,7 @@ DECLARE
     -- Fichier en cours
     v_stage_f        VARCHAR;
     v_fichier_f      VARCHAR;
+    v_stage_conv     VARCHAR;
     v_regle_f        NUMBER;
 
     -- Bilan
@@ -100,6 +101,7 @@ DECLARE
 
     rs_tables        RESULTSET;
     rs_fichiers      RESULTSET;
+    rs_conversion    RESULTSET;
 BEGIN
     IF (P_FICHIERS IS NULL) THEN
         RAISE e_param;
@@ -138,7 +140,9 @@ BEGIN
             )
             SELECT DISTINCT IFF(REGEXP_LIKE(S, '[A-Za-z0-9_.$"]+'), S, NULL) AS STAGE, NOM_FICHIER
               FROM P
-             WHERE NOM_FICHIER IS NOT NULL AND NOM_FICHIER <> '';
+             WHERE NOM_FICHIER IS NOT NULL AND NOM_FICHIER <> ''
+               -- CSV temporaires issus des XLSX (sous-dossier _conversion_chgt/ du stage) : jamais chargés
+               AND NOT STARTSWITH(NOM_FICHIER, '_conversion_chgt/');
         SELECT COUNT(*) INTO :v_nb_recus FROM BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_FICHIERS;
 
         -- -------------------------------------------------------------
@@ -470,10 +474,22 @@ BEGIN
             DROP TABLE IF EXISTS BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_COLONNES_CIBLE;
         END FOR;
 
-        -- CSV temporaires issus des XLSX
+        -- CSV temporaires issus des XLSX : sous-dossier _conversion_chgt/<id_execution>/ de chaque stage source
         BEGIN
-            v_sql := 'REMOVE @BD_LEGACY_SDD_C3.BSPOC.STG_CHARGEMENT_CONVERSION/' || v_run || '/';
-            EXECUTE IMMEDIATE :v_sql;
+            rs_conversion := (SELECT DISTINCT STAGE
+                                FROM BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_FICHIERS
+                               WHERE STAGE IS NOT NULL
+                                 AND (NOM_FICHIER ILIKE '%.xlsx' OR NOM_FICHIER ILIKE '%.xlsm'));
+            FOR c IN rs_conversion DO
+                v_stage_conv := c.STAGE;
+                BEGIN
+                    v_sql := 'REMOVE @' || v_stage_conv || '/_conversion_chgt/' || v_run || '/';
+                    EXECUTE IMMEDIATE :v_sql;
+                EXCEPTION
+                    WHEN OTHER THEN
+                        NULL;
+                END;
+            END FOR;
         EXCEPTION
             WHEN OTHER THEN
                 NULL;
@@ -537,6 +553,26 @@ BEGIN
              WHERE ID_EXECUTION = :v_run;
             DROP TABLE IF EXISTS BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_CIBLE;
             DROP TABLE IF EXISTS BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_COLONNES_CIBLE;
+            -- CSV temporaires issus des XLSX
+            BEGIN
+                rs_conversion := (SELECT DISTINCT STAGE
+                                    FROM BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_FICHIERS
+                                   WHERE STAGE IS NOT NULL
+                                     AND (NOM_FICHIER ILIKE '%.xlsx' OR NOM_FICHIER ILIKE '%.xlsm'));
+                FOR c IN rs_conversion DO
+                    v_stage_conv := c.STAGE;
+                    BEGIN
+                        v_sql := 'REMOVE @' || v_stage_conv || '/_conversion_chgt/' || v_run || '/';
+                        EXECUTE IMMEDIATE :v_sql;
+                    EXCEPTION
+                        WHEN OTHER THEN
+                            NULL;
+                    END;
+                END FOR;
+            EXCEPTION
+                WHEN OTHER THEN
+                    NULL;
+            END;
             DROP TABLE IF EXISTS BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_FICHIERS;
             DROP TABLE IF EXISTS BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_CORRESPONDANCE;
             RAISE;
