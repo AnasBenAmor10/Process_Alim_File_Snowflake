@@ -1,5 +1,29 @@
 # Changements
 
+## Version 3 (branche feature/simplification-table-parametres)
+
+**Table de règles plus simple**
+- `META_CHARGEMENT_FICHIER` passe de 32 à 12 colonnes, dont 3 obligatoires (`NOM_STAGE`, `PATTERN_FICHIER`, `TABLE_CIBLE`). Le cas courant se déclare en une ligne de 3 valeurs.
+- `TABLE_CIBLE` accepte `TABLE`, `SCHEMA.TABLE` ou `BD.SCHEMA.TABLE` (remplace `BASE_CIBLE`, `SCHEMA_CIBLE`, `TABLE_CIBLE`).
+- `LIGNE_ENTETE` (numéro de la ligne d'en-tête, `0` = sans en-tête) remplace `AVEC_ENTETE` et `NB_LIGNES_A_IGNORER`.
+- Les réglages rares (encodage, délimiteur de texte, valeurs NULL, séparateur décimal, formats de date, espaces, fichier vide, seuil de lignes rejetées, typage à la création, format forcé) passent dans une colonne `OPTIONS` en JSON ; seules les valeurs différentes du défaut y figurent.
+- `NOM_REGLE` et `COMMENTAIRE` fusionnés dans `COMMENTAIRE` ; `DT_MAJ` retirée (jamais alimentée).
+- Règles du tech lead fixées dans le code au lieu d'être des paramètres : ordre changé = erreur, colonne en plus = avertissement, table absente = créée (`CONTROLE_ORDRE_COLONNES`, `ACCEPTER_COLONNES_EN_PLUS`, `CREER_TABLE_SI_ABSENTE` retirées).
+
+**Robustesse**
+- Règle contrôlée avant lecture du fichier : clé `OPTIONS` inconnue (faute de frappe), valeur illisible, séparateur de plus d'un caractère, mode inconnu, nom de table mal formé (y compris plus de 3 parties) => `CONFIG_INVALIDE` avec la liste des problèmes, au lieu d'un réglage ignoré en silence.
+- Nouveau cas de test 20 (clé `OPTIONS` mal orthographiée).
+
+**Lisibilité**
+- `FN_CHGT_MAINTENANT()` remplace les 12 répétitions de `CONVERT_TIMEZONE('Europe/Paris', ...)`.
+- `SP_CHGT_NETTOYER_CONVERSIONS` remplace le nettoyage des CSV issus des XLSX écrit deux fois dans `SP_CHARGER_FICHIERS`.
+
+**Migration**
+- `sql/00_migration_v2_vers_v3.sql` : renomme l'ancienne table en `META_CHARGEMENT_FICHIER_V2`, crée la nouvelle et reprend les règles avec les mêmes `ID_REGLE`.
+- `sql/06_migration_v1_vers_v2.sql` renommé `sql/06_migration_v1.sql` et adapté à la nouvelle table.
+
+Logs, procédures, appel Airflow et paramètres de `SP_CHARGER_FICHIERS` inchangés.
+
 ## Version 2 (branche feature/refonte-chargement-fichiers)
 
 Refonte demandée par le tech lead.

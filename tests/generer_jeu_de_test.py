@@ -32,7 +32,7 @@ fichiers = {
     'clients_12a_ok.csv':                f'{ENTETE}\n1;Dupont;15/03/1985;10\n',
     'clients_12b_ko.csv':                'ID;NOM\n1;Dupont\n',
     'clients_19_simulation.csv':         f'{ENTETE}\n1;Simulation;15/03/1985;10\n',
-    # Règle PRODUIT : table absente, créée avec types déduits (TYPAGE_CREATION = INFERE), séparateur ,
+    # Règle PRODUIT : table absente, créée avec types déduits (options.typage_creation = INFERE), séparateur ,
     'produits_13_table_absente.csv':
         'Code produit,Libellé,Prix,Stock,Date création,Actif\nP001,Clavier,25.90,10,2024-01-15,TRUE\n'
         'P002,Souris,12.5,0,2024-02-01,FALSE\nP003,"Ecran 27, 4K",349.99,3,2024-03-10,TRUE\n',
@@ -40,6 +40,8 @@ fichiers = {
     'stock_16_sans_entete.csv':          'A01;15\nA02;0\nA03;7\n',
     # Règle MOUVEMENT : APPEND, une ligne de titre avant l'en-tête, table absente (colonnes VARCHAR)
     'mouvements_17_append.csv':          'Export des mouvements du 16/12/2026\nDATE;CODE;QUANTITE\n2026-12-16;A01;5\n2026-12-16;A02;-2\n',
+    # Règle CONFIG : volontairement mal renseignée (clé OPTIONS inconnue) => CONFIG_INVALIDE
+    'config_20_cle_inconnue.csv':        f'{ENTETE}\n1;Config;15/03/1985;10\n',
     # Aucune règle
     'inconnu_18.txt':                    'ceci ne correspond a aucune regle\n',
 }
@@ -55,7 +57,7 @@ def xlsx(feuille, lignes):
     return b.getvalue()
 
 binaires = {
-    # Règle VENTE : XLSX, feuille "Ventes", titre + ligne vide + en-tête (NB_LIGNES_A_IGNORER = 3), table absente
+    # Règle VENTE : XLSX, feuille "Ventes", titre + ligne vide + en-tête (LIGNE_ENTETE = 3), table absente
     'ventes_14_xlsx_avec_titre.xlsx': xlsx('Ventes', [
         ['Rapport des ventes - decembre 2026'], [],
         ['Date vente', 'Magasin', 'Montant', 'Quantité'],

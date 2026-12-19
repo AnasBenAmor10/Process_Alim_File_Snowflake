@@ -50,37 +50,56 @@ Principes :
 | `FN_CHGT_NORMALISER_NOM` | fonction | Normalise un nom de colonne (majuscules, sans accent, `_`) |
 | `FN_CHGT_LITTERAL` | fonction | Échappe une valeur pour la mettre dans du SQL dynamique |
 | `FN_CHGT_TYPE_SQL` | fonction | Rend le type SQL complet d'une colonne (`NUMBER(10,2)`, `VARCHAR(50)`) |
+| `FN_CHGT_MAINTENANT` | fonction | Heure de Paris sans fuseau, pour toutes les dates des logs |
+| `SP_CHGT_NETTOYER_CONVERSIONS` | procédure | Supprime les CSV temporaires issus des XLSX en fin d'appel |
 | `SP_CHGT_CONVERTIR_XLSX_EN_CSV` | procédure Python | Convertit une feuille XLSX en CSV |
 | `SP_CHGT_PREPARER_FICHIER` | procédure | Lit et contrôle un fichier, remplit la table temporaire |
 | `SP_CHARGER_FICHIERS` | procédure | Point d'entrée : orchestre tout l'appel |
 
 ## 3. Table de règles `META_CHARGEMENT_FICHIER`
 
+12 colonnes, dont **3 obligatoires**. Tout le reste a une valeur par défaut adaptée au cas courant (CSV `;`, en-tête en ligne 1, table remplacée).
+
 | Colonne | Défaut | Rôle |
 | --- | --- | --- |
-| `NOM_REGLE` | | Nom lisible de la règle |
-| `NOM_STAGE` | | Stage où arrive le fichier (`@BASE.SCHEMA.STAGE` ou `STAGE`) |
-| `PATTERN_FICHIER` | | Expression régulière sur le chemin du fichier dans le stage |
-| `FORMAT_FICHIER` | `AUTO` | `AUTO` (selon l'extension), `CSV` ou `XLSX` |
+| `NOM_STAGE` | obligatoire | Stage où arrive le fichier (`BASE.SCHEMA.STAGE`) |
+| `PATTERN_FICHIER` | obligatoire | Expression régulière sur le chemin du fichier dans le stage |
+| `TABLE_CIBLE` | obligatoire | `TABLE`, `SCHEMA.TABLE` ou `BASE.SCHEMA.TABLE` (base par défaut `BD_LEGACY_SDD_C3`, schéma par défaut `BSPOC`) |
 | `SEPARATEUR` | `;` | Séparateur de champs (`TAB` pour tabulation) |
-| `DELIMITEUR_TEXTE` | `"` | Caractère qui entoure les textes |
-| `ENCODAGE` | `UTF8` | Encodage du fichier (`UTF8`, `ISO-8859-1`, `WINDOWS1252`...) |
-| `AVEC_ENTETE` | `TRUE` | Le fichier contient une ligne d'en-tête |
-| `NB_LIGNES_A_IGNORER` | `1` | Lignes ignorées en début de fichier, **en-tête compris**. Exemple : 3 lignes de titre puis l'en-tête = 4 |
-| `NOM_FEUILLE_XLSX` | NULL | Feuille à lire (NULL = première feuille) |
-| `SUPPRIMER_ESPACES` | `TRUE` | Retire les espaces autour des valeurs |
-| `VALEURS_NULL` | `''` | Valeurs lues comme NULL, séparées par `|` (ex. `NULL|N/A`) ; un champ vide est toujours NULL |
-| `SEPARATEUR_DECIMAL` | `.` | `.` ou `,` |
-| `FORMAT_DATE` / `FORMAT_TIMESTAMP` | `AUTO` | Formats Snowflake (`DD/MM/YYYY`...) |
-| `BASE_CIBLE`, `SCHEMA_CIBLE`, `TABLE_CIBLE` | | Table finale |
+| `LIGNE_ENTETE` | `1` | Numéro de la ligne d'en-tête : `3` = deux lignes de titre puis l'en-tête ; `0` = pas d'en-tête (contrôle par position) |
 | `MODE_CHARGEMENT` | `OVERWRITE` | `OVERWRITE` (remplace le contenu) ou `APPEND` (ajoute) |
-| `CREER_TABLE_SI_ABSENTE` | `TRUE` | Crée la table à partir du fichier si elle n'existe pas |
-| `TYPAGE_CREATION` | `VARCHAR` | À la création : tout en `VARCHAR`, ou `INFERE` (types déduits des valeurs) |
-| `CONTROLE_ORDRE_COLONNES` | `TRUE` | Un ordre de colonnes différent de la table est une erreur |
-| `ACCEPTER_COLONNES_EN_PLUS` | `TRUE` | Colonne en plus = avertissement (TRUE) ou erreur (FALSE) |
-| `ACCEPTER_FICHIER_VIDE` | `FALSE` | Fichier sans ligne de données = succès (TRUE) ou erreur (FALSE) |
-| `SEUIL_LIGNES_REJETEES` | `0` | Lignes illisibles tolérées par `COPY` (avertissement) ; au-delà, erreur |
+| `FEUILLE_XLSX` | NULL | Feuille à lire (NULL = première feuille) |
+| `OPTIONS` | NULL | Réglages rares, en JSON (liste ci-dessous) |
 | `ACTIF` | `TRUE` | Règle utilisée ou non |
+| `COMMENTAIRE` | NULL | Libellé libre |
+| `ID_REGLE`, `DT_CREATION` | automatiques | |
+
+Exemple, cas courant :
+
+```sql
+INSERT INTO BD_LEGACY_SDD_C3.BSPOC.META_CHARGEMENT_FICHIER (NOM_STAGE, PATTERN_FICHIER, TABLE_CIBLE)
+VALUES ('BD_LEGACY_SDD_C3.BSPOC.STG_CLIENT', 'clients_[0-9]{8}[.]csv', 'BSPOC.CLIENT');
+```
+
+**Clés de `OPTIONS`** (toutes facultatives, en minuscules ou majuscules). Une clé inconnue, par exemple une faute de frappe, met le fichier en erreur `CONFIG_INVALIDE` au lieu d'être ignorée en silence.
+
+| Clé | Défaut | Rôle |
+| --- | --- | --- |
+| `encodage` | `UTF8` | `UTF8`, `ISO-8859-1`, `WINDOWS1252`... |
+| `delimiteur_texte` | `"` | Caractère qui entoure les textes ; `""` = aucun |
+| `valeurs_null` | `""` | Valeurs lues comme NULL, séparées par `|` (ex. `NULL|N/A`) ; un champ vide est toujours NULL |
+| `separateur_decimal` | `.` | `.` ou `,` |
+| `format_date` / `format_timestamp` | `AUTO` | Formats Snowflake (`DD/MM/YYYY`...) |
+| `supprimer_espaces` | `true` | Retire les espaces autour des valeurs |
+| `lignes_a_ignorer` | `0` | Fichier **sans** en-tête (`LIGNE_ENTETE = 0`) précédé de lignes de titre |
+| `accepter_fichier_vide` | `false` | Fichier sans ligne de données = succès (`true`) ou erreur (`false`) |
+| `seuil_lignes_rejetees` | `0` | Lignes illisibles tolérées par `COPY` (avertissement) ; au-delà, erreur |
+| `typage_creation` | `VARCHAR` | Table créée : tout en `VARCHAR`, ou `INFERE` (types déduits des valeurs) |
+| `format` | `AUTO` | `AUTO` (selon l'extension), `CSV` ou `XLSX` |
+
+Snowflake refuse `PARSE_JSON` dans `VALUES` : pour renseigner `OPTIONS`, utiliser `INSERT ... SELECT` (exemples dans `sql/05`).
+
+**Règles fixes** (demandes du tech lead, plus de paramètre) : colonne manquante = erreur ; colonne en plus = chargée avec avertissement ; ordre des colonnes changé = erreur ; table absente = créée à partir du fichier.
 
 Un fichier doit correspondre à **une seule** règle active (stage et pattern). Plusieurs règles peuvent viser la même table.
 
@@ -92,8 +111,8 @@ Un fichier doit correspondre à **une seule** règle active (stage et pattern). 
 2. Lit la liste : chaîne `@BASE.SCHEMA.STAGE/chemin`, chaîne relative avec `P_STAGE`, ou objet `{"stage": ..., "fichier": ...}`.
 3. Cherche la règle de chaque fichier : `NON_RECONNU` si aucune, `AMBIGU` si plusieurs, `DEJA_CHARGE` si le fichier a déjà été chargé en `APPEND` (sauf `P_FORCER = TRUE`).
 4. Pour chaque table cible :
-   - contrôle la règle (noms d'objets, mode) : `CONFIG_INVALIDE` sinon ;
-   - lit la structure de la table dans `INFORMATION_SCHEMA.COLUMNS` ; table absente et création interdite : `TABLE_ABSENTE` ;
+   - contrôle la règle (nom de table, mode) : `CONFIG_INVALIDE` sinon ;
+   - lit la structure de la table dans `INFORMATION_SCHEMA.COLUMNS` (table absente : elle sera créée) ;
    - table existante : crée `TMP_CHGT_CIBLE` avec les mêmes colonnes et types ;
    - appelle `SP_CHGT_PREPARER_FICHIER` pour chaque fichier ;
    - si un fichier est en erreur : les autres passent `ANNULE`, rien n'est écrit ;
@@ -107,7 +126,7 @@ Un fichier doit correspondre à **une seule** règle active (stage et pattern). 
 1. Détermine le format (`.xlsx`/`.xlsm` = XLSX ; `.xls` refusé avec `FORMAT_NON_SUPPORTE`).
 2. XLSX : appelle la conversion, qui écrit un CSV dans le sous-dossier `_conversion_chgt/<id_execution>/` du stage où se trouve le fichier. Ce sous-dossier est supprimé à la fin de l'appel, même en cas d'erreur, et les fichiers qui s'y trouvent ne sont jamais chargés s'ils sont envoyés par erreur.
 3. `COPY` du fichier **sans en-tête ignoré** dans une table brute `TMP_CHGT_BRUT` (numéro de ligne, nombre de champs, ligne vide, `C1..Cn` en texte). La largeur s'adapte au fichier jusqu'à 3 200 colonnes.
-4. Lit l'en-tête à la ligne `NB_LIGNES_A_IGNORER` (ou, sans en-tête, nomme les colonnes `COL_001...` selon le nombre de champs le plus fréquent).
+4. Lit l'en-tête à la ligne `LIGNE_ENTETE` (ou, sans en-tête, nomme les colonnes `COL_001...` selon le nombre de champs le plus fréquent).
 5. Compare les colonnes du fichier à celles de la table (par nom si en-tête, par position sinon).
 6. Contrôle toutes les valeurs en un seul passage : conversion de type, longueur, décimales, NULL interdits.
 7. Si tout est bon, insère les lignes converties dans `TMP_CHGT_CIBLE` avec les colonnes techniques et vérifie que toutes les lignes de données sont arrivées.
@@ -115,10 +134,10 @@ Un fichier doit correspondre à **une seule** règle active (stage et pattern). 
 
 ### 4.3 Table absente
 
-Si `CREER_TABLE_SI_ABSENTE = TRUE`, la structure est celle du fichier :
+Table absente : la structure est celle du fichier :
 
 - noms de colonnes : en-tête normalisé (`Date de naissance` → `DATE_DE_NAISSANCE`), ou `COL_001...` sans en-tête ;
-- types : `VARCHAR` partout, ou avec `TYPAGE_CREATION = 'INFERE'` le plus petit type qui accepte **toutes** les valeurs : `NUMBER(38,0)`, `NUMBER(38,s)`, `DATE`, `TIMESTAMP_NTZ`, `BOOLEAN`, sinon `VARCHAR` ;
+- types : `VARCHAR` partout, ou avec `options.typage_creation = 'INFERE'` le plus petit type qui accepte **toutes** les valeurs : `NUMBER(38,0)`, `NUMBER(38,s)`, `DATE`, `TIMESTAMP_NTZ`, `BOOLEAN`, sinon `VARCHAR` ;
 - colonnes techniques ajoutées : `NOM_FICHIER`, `NUM_LIGNE_FICHIER`, `ID_EXECUTION`, `DT_INSERT`.
 
 La table n'est créée qu'au moment de l'écriture finale, après les contrôles. Si l'écriture échoue, elle est supprimée.
@@ -136,7 +155,7 @@ Si la table finale a des colonnes `NOM_FICHIER`, `NUM_LIGNE_FICHIER`, `ID_EXECUT
 | Aucune règle ne correspond | ERREUR | `FICHIER_NON_RECONNU` | `NON_RECONNU` |
 | Plusieurs règles correspondent | ERREUR | `FICHIER_AMBIGU` | `AMBIGU` |
 | Déjà chargé en APPEND | INFO | | `DEJA_CHARGE` |
-| Règle incohérente (nom d'objet, mode, en-tête avec 0 ligne ignorée) | ERREUR | `CONFIG_INVALIDE` | `ERREUR` |
+| Règle mal renseignée (nom de table, mode, séparateur, clé ou valeur d'`OPTIONS`) | ERREUR | `CONFIG_INVALIDE` | `ERREUR` |
 | Extension `.xls` | ERREUR | `FORMAT_NON_SUPPORTE` | `ERREUR` |
 | Conversion XLSX impossible (feuille absente, fichier abîmé) | ERREUR | `CONVERSION_XLSX` | `ERREUR` |
 | Fichier illisible (encodage, fichier absent du stage) | ERREUR | `LECTURE_FICHIER` | `ERREUR` |
@@ -150,7 +169,7 @@ Si la table finale a des colonnes `NOM_FICHIER`, `NUM_LIGNE_FICHIER`, `ID_EXECUT
 | Lignes avec un nombre de champs différent de l'en-tête | ERREUR | `LIGNES_MAL_FORMEES` | `ERREUR` |
 | Colonne de la table absente du fichier | ERREUR | `COLONNE_MANQUANTE` | `ERREUR` |
 | Colonne absente mais avec valeur par défaut ou auto-incrément | INFO | `COLONNE_OPTIONNELLE_ABSENTE` | non bloquant |
-| Colonne en plus dans le fichier | AVERTISSEMENT (ERREUR si refusé) | `COLONNE_EN_PLUS` | chargé, colonne ignorée |
+| Colonne en plus dans le fichier | AVERTISSEMENT | `COLONNE_EN_PLUS` | chargé, colonne ignorée |
 | Colonnes dans un autre ordre | ERREUR | `ORDRE_COLONNES_CHANGE` | `ERREUR` |
 | Aucune colonne commune | ERREUR | `AUCUNE_COLONNE_COMMUNE` | `ERREUR` |
 | Valeur non convertible dans le type de la colonne | ERREUR | `TYPE_INCOMPATIBLE` | `ERREUR` |
@@ -158,7 +177,6 @@ Si la table finale a des colonnes `NOM_FICHIER`, `NUM_LIGNE_FICHIER`, `ID_EXECUT
 | Texte plus long que la colonne | ERREUR | `LONGUEUR_DEPASSEE` | `ERREUR` |
 | Valeur vide dans une colonne NOT NULL | ERREUR | `VALEUR_NULLE_INTERDITE` | `ERREUR` |
 | Lignes perdues entre fichier, table temporaire et table finale | ERREUR | `ECART_LIGNES` | `ERREUR` |
-| Table absente et création interdite | ERREUR | `TABLE_ABSENTE` | `ERREUR` |
 | Table créée par le chargement | INFO | `TABLE_CREEE` / `STRUCTURE_DEFINIE` | `CHARGE` |
 | Échec de la création de la table | ERREUR | `CREATION_TABLE_ECHEC` | `ERREUR` |
 | Échec de l'écriture finale | ERREUR | `INSERTION_ECHEC` | `ERREUR` |
@@ -235,20 +253,30 @@ Aucun stage n'est créé : en haut des deux scripts, `SET STAGE_TEST` reçoit le
 | 17 | `mouvements_17_append.csv` | APPEND appelé deux fois | `CHARGE` puis `DEJA_CHARGE` |
 | 18 | `inconnu_18.txt` | Aucune règle | `NON_RECONNU` |
 | 19 | `clients_19_simulation.csv` | Simulation | `A_CHARGER`, table inchangée |
+| 20 | `config_20_cle_inconnue.csv` | Clé `OPTIONS` mal orthographiée | `ERREUR`, `CONFIG_INVALIDE` |
 
 En fin de script, un appel commenté vérifie le comportement Airflow : avec `P_ERREUR_SI_KO = TRUE`, il doit lever l'erreur `-20001` après avoir tout journalisé.
 
 ## 10. Migration depuis la version 1
 
-`sql/06_migration_v1_vers_v2.sql` :
+`sql/06_migration_v1.sql` :
 
-- reprend les règles de `META_TABLE_FICHIER` (`TRUNCATE`/`FULL` → `OVERWRITE`, `SKIP_HEADER` → `NB_LIGNES_A_IGNORER` avec `AVEC_ENTETE = SKIP_HEADER > 0`, création automatique désactivée) ;
+- reprend les règles de `META_TABLE_FICHIER` (`TRUNCATE`/`FULL` → `OVERWRITE`, `SKIP_HEADER` → `LIGNE_ENTETE`, `SCHEMA_BD` + `NOM_TABLE` → `TABLE_CIBLE`) ;
 - reprend l'historique `LOG_FICHIER` des fichiers chargés, pour que la détection `DEJA_CHARGE` continue de fonctionner ;
 - ne supprime pas les anciennes tables.
 
 À relire après migration : les règles où `SKIP_HEADER > 1` (titre au-dessus de l'en-tête ou plusieurs en-têtes) et `NULL_IF`.
 
-## 11. Limites connues
+## 11. Migration depuis la version 2 (table de règles de 32 colonnes)
+
+`sql/00_migration_v2_vers_v3.sql`, à lancer une fois **avant** `sql/01` :
+
+- renomme l'ancienne table en `META_CHARGEMENT_FICHIER_V2` (gardée) ;
+- crée la nouvelle table et reprend les règles avec les mêmes `ID_REGLE` ;
+- ne met dans `OPTIONS` que les réglages différents de la valeur par défaut ;
+- liste les règles V2 qui utilisaient un réglage devenu fixe (`CONTROLE_ORDRE_COLONNES`, `ACCEPTER_COLONNES_EN_PLUS`, `CREER_TABLE_SI_ABSENTE` à `FALSE`).
+
+## 12. Limites connues
 
 - Un fichier sans en-tête dont les lignes de données se terminent par un séparateur est vu comme ayant une colonne de plus sur certaines lignes : `LIGNES_MAL_FORMEES`.
 - `NB_LIGNES_TABLE_FINALE` d'un fichier est le nombre de ses lignes en table temporaire ; le contrôle exact des lignes écrites se fait sur la table entière (somme des fichiers).
@@ -259,7 +287,7 @@ En fin de script, un appel commenté vérifie le comportement Airflow : avec `P_
 - Si une règle réelle a un pattern très large sur le stage de test (par exemple `.*[.]csv`), les fichiers de `tests_chargement/` correspondent aussi à cette règle et ressortent `AMBIGU` : utiliser des patterns précis, ou un stage sans règle trop large.
 - Si Airflow liste le stage pendant un appel, il peut voir les CSV de `_conversion_chgt/` : la procédure les ignore, mais il vaut mieux les exclure côté Airflow.
 
-## 12. Points à valider en test
+## 13. Points à valider en test
 
 Le SQL a été relu et analysé syntaxiquement (analyseur sqlglot, dialecte Snowflake, y compris les requêtes dynamiques reconstruites), et la conversion XLSX a été testée en Python hors Snowflake. Il n'a pas encore été exécuté sur Snowflake. Points à surveiller au premier passage du kit de test :
 
@@ -274,3 +302,5 @@ Le SQL a été relu et analysé syntaxiquement (analyseur sqlglot, dialecte Snow
 - `REMOVE` dans une procédure, sur le sous-dossier `_conversion_chgt/` du stage source ;
 - `EXECUTE IMMEDIATE $variable` et appel de procédure anonyme avec argument dans `tests/01`.
 - fichiers avec BOM UTF-8 et en-tête contenant un séparateur entre guillemets.
+- lecture de `OPTIONS` (`OBJECT_AGG` sur `FLATTEN`, clés mises en minuscules) et liste des problèmes de règle (`CONFIG_INVALIDE`, test 20) ;
+- insertion des `ID_REGLE` repris dans la colonne `AUTOINCREMENT` par `sql/00_migration_v2_vers_v3.sql`.

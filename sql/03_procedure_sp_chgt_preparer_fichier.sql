@@ -52,10 +52,9 @@ DECLARE
     v_fmt_ts            VARCHAR;
     v_mode              VARCHAR;
     v_typage            VARCHAR;
-    v_ctrl_ordre        BOOLEAN;
-    v_accepte_plus      BOOLEAN;
     v_accepte_vide      BOOLEAN;
     v_seuil_rejet       INTEGER;
+    v_config_ko         VARCHAR;   -- règle mal renseignée : liste des problèmes (NULL = règle correcte)
 
     -- Lecture
     v_ext               VARCHAR;
@@ -118,29 +117,67 @@ BEGIN
     -- -----------------------------------------------------------------
     -- 1. Règle et format
     -- -----------------------------------------------------------------
-    SELECT UPPER(COALESCE(FORMAT_FICHIER, 'AUTO')),
-           IFF(UPPER(SEPARATEUR) IN ('TAB', '\\T'), CHR(9), COALESCE(NULLIF(SEPARATEUR, ''), ';')),
-           NULLIF(DELIMITEUR_TEXTE, ''),
-           COALESCE(NULLIF(ENCODAGE, ''), 'UTF8'),
-           COALESCE(AVEC_ENTETE, TRUE),
-           COALESCE(NB_LIGNES_A_IGNORER, IFF(COALESCE(AVEC_ENTETE, TRUE), 1, 0)),
-           NULLIF(NOM_FEUILLE_XLSX, ''),
-           COALESCE(SUPPRIMER_ESPACES, TRUE),
-           COALESCE(VALEURS_NULL, ''),
-           COALESCE(NULLIF(SEPARATEUR_DECIMAL, ''), '.'),
-           UPPER(COALESCE(NULLIF(FORMAT_DATE, ''), 'AUTO')),
-           UPPER(COALESCE(NULLIF(FORMAT_TIMESTAMP, ''), 'AUTO')),
-           UPPER(COALESCE(MODE_CHARGEMENT, 'OVERWRITE')),
-           UPPER(COALESCE(TYPAGE_CREATION, 'VARCHAR')),
-           COALESCE(CONTROLE_ORDRE_COLONNES, TRUE),
-           COALESCE(ACCEPTER_COLONNES_EN_PLUS, TRUE),
-           COALESCE(ACCEPTER_FICHIER_VIDE, FALSE),
-           COALESCE(SEUIL_LIGNES_REJETEES, 0)
+    -- Colonnes de la règle + OPTIONS (JSON, clés lues sans tenir compte de la casse), valeurs par défaut
+    -- appliquées ici. Les valeurs illisibles et les clés inconnues sont listées dans v_config_ko.
+    SELECT UPPER(COALESCE(o.OPT:format::VARCHAR, 'AUTO')),
+           IFF(UPPER(TRIM(r.SEPARATEUR)) IN ('TAB', '\\T'), CHR(9), COALESCE(NULLIF(r.SEPARATEUR, ''), ';')),
+           IFF(o.OPT:delimiteur_texte IS NULL, '"', NULLIF(o.OPT:delimiteur_texte::VARCHAR, '')),
+           COALESCE(NULLIF(o.OPT:encodage::VARCHAR, ''), 'UTF8'),
+           COALESCE(r.LIGNE_ENTETE, 1) > 0,
+           IFF(COALESCE(r.LIGNE_ENTETE, 1) > 0, COALESCE(r.LIGNE_ENTETE, 1),
+               COALESCE(TRY_TO_NUMBER(o.OPT:lignes_a_ignorer::VARCHAR), 0)),
+           NULLIF(TRIM(r.FEUILLE_XLSX), ''),
+           COALESCE(TRY_TO_BOOLEAN(o.OPT:supprimer_espaces::VARCHAR), TRUE),
+           COALESCE(o.OPT:valeurs_null::VARCHAR, ''),
+           COALESCE(NULLIF(o.OPT:separateur_decimal::VARCHAR, ''), '.'),
+           UPPER(COALESCE(NULLIF(o.OPT:format_date::VARCHAR, ''), 'AUTO')),
+           UPPER(COALESCE(NULLIF(o.OPT:format_timestamp::VARCHAR, ''), 'AUTO')),
+           UPPER(COALESCE(r.MODE_CHARGEMENT, 'OVERWRITE')),
+           UPPER(COALESCE(NULLIF(o.OPT:typage_creation::VARCHAR, ''), 'VARCHAR')),
+           COALESCE(TRY_TO_BOOLEAN(o.OPT:accepter_fichier_vide::VARCHAR), FALSE),
+           COALESCE(TRY_TO_NUMBER(o.OPT:seuil_lignes_rejetees::VARCHAR), 0),
+           -- Problèmes de configuration, séparés par ' ; ' (NULL si aucun)
+           NULLIF(ARRAY_TO_STRING(ARRAY_CONSTRUCT_COMPACT(
+               IFF(r.OPTIONS IS NOT NULL AND NOT IS_OBJECT(r.OPTIONS), 'OPTIONS doit etre un objet JSON {...}', NULL),
+               IFF(o.INCONNUES IS NOT NULL, 'cle(s) OPTIONS inconnue(s) : ' || o.INCONNUES, NULL),
+               IFF(COALESCE(r.LIGNE_ENTETE, 1) < 0, 'LIGNE_ENTETE doit etre >= 0', NULL),
+               IFF(LENGTH(IFF(UPPER(TRIM(r.SEPARATEUR)) IN ('TAB', '\\T'), CHR(9), COALESCE(NULLIF(r.SEPARATEUR, ''), ';'))) <> 1,
+                   'SEPARATEUR doit etre un seul caractere ou TAB', NULL),
+               IFF(UPPER(COALESCE(r.MODE_CHARGEMENT, 'OVERWRITE')) NOT IN ('OVERWRITE', 'APPEND'),
+                   'MODE_CHARGEMENT doit etre OVERWRITE ou APPEND', NULL),
+               IFF(UPPER(COALESCE(o.OPT:format::VARCHAR, 'AUTO')) NOT IN ('AUTO', 'CSV', 'XLSX'),
+                   'options.format doit etre AUTO, CSV ou XLSX', NULL),
+               IFF(UPPER(COALESCE(NULLIF(o.OPT:typage_creation::VARCHAR, ''), 'VARCHAR')) NOT IN ('VARCHAR', 'INFERE'),
+                   'options.typage_creation doit etre VARCHAR ou INFERE', NULL),
+               IFF(COALESCE(NULLIF(o.OPT:separateur_decimal::VARCHAR, ''), '.') NOT IN ('.', ','),
+                   'options.separateur_decimal doit etre . ou ,', NULL),
+               IFF(LENGTH(COALESCE(o.OPT:delimiteur_texte::VARCHAR, '"')) > 1,
+                   'options.delimiteur_texte doit etre un seul caractere ou vide', NULL),
+               IFF(o.OPT:supprimer_espaces IS NOT NULL AND TRY_TO_BOOLEAN(o.OPT:supprimer_espaces::VARCHAR) IS NULL,
+                   'options.supprimer_espaces doit etre true ou false', NULL),
+               IFF(o.OPT:accepter_fichier_vide IS NOT NULL AND TRY_TO_BOOLEAN(o.OPT:accepter_fichier_vide::VARCHAR) IS NULL,
+                   'options.accepter_fichier_vide doit etre true ou false', NULL),
+               IFF(o.OPT:seuil_lignes_rejetees IS NOT NULL AND TRY_TO_NUMBER(o.OPT:seuil_lignes_rejetees::VARCHAR) IS NULL,
+                   'options.seuil_lignes_rejetees doit etre un nombre', NULL),
+               IFF(o.OPT:lignes_a_ignorer IS NOT NULL AND TRY_TO_NUMBER(o.OPT:lignes_a_ignorer::VARCHAR) IS NULL,
+                   'options.lignes_a_ignorer doit etre un nombre', NULL),
+               IFF(o.OPT:lignes_a_ignorer IS NOT NULL AND COALESCE(r.LIGNE_ENTETE, 1) > 0,
+                   'options.lignes_a_ignorer ne sert que sans en-tete (LIGNE_ENTETE = 0) : avec en-tete, LIGNE_ENTETE suffit', NULL)
+           ), ' ; '), '')
       INTO :v_format_regle, :v_sep, :v_encl, :v_encodage, :v_avec_entete, :v_nb_ignore, :v_feuille,
            :v_trim, :v_valeurs_null, :v_sep_dec, :v_fmt_date, :v_fmt_ts, :v_mode, :v_typage,
-           :v_ctrl_ordre, :v_accepte_plus, :v_accepte_vide, :v_seuil_rejet
-      FROM BD_LEGACY_SDD_C3.BSPOC.META_CHARGEMENT_FICHIER
-     WHERE ID_REGLE = :P_ID_REGLE;
+           :v_accepte_vide, :v_seuil_rejet, :v_config_ko
+      FROM BD_LEGACY_SDD_C3.BSPOC.META_CHARGEMENT_FICHIER r,
+           (SELECT COALESCE(OBJECT_AGG(LOWER(f.KEY), f.VALUE), OBJECT_CONSTRUCT()) AS OPT,
+                   LISTAGG(IFF(LOWER(f.KEY) IN ('encodage', 'delimiteur_texte', 'valeurs_null', 'separateur_decimal',
+                                                'format_date', 'format_timestamp', 'supprimer_espaces', 'lignes_a_ignorer',
+                                                'accepter_fichier_vide', 'seuil_lignes_rejetees', 'typage_creation', 'format'),
+                               NULL, f.KEY), ', ') AS INCONNUES
+              FROM BD_LEGACY_SDD_C3.BSPOC.META_CHARGEMENT_FICHIER r2,
+                   LATERAL FLATTEN(INPUT => r2.OPTIONS) f
+             WHERE r2.ID_REGLE = :P_ID_REGLE
+               AND IS_OBJECT(r2.OPTIONS)) o
+     WHERE r.ID_REGLE = :P_ID_REGLE;
 
     SELECT LOWER(REGEXP_SUBSTR(:P_FICHIER, '[.]([A-Za-z0-9]+)$', 1, 1, 'e', 1)),
            REGEXP_SUBSTR(:P_FICHIER, '[^/]+$')
@@ -156,13 +193,12 @@ BEGIN
         (ID_EXECUTION, ID_REGLE, STAGE, NOM_FICHIER, FORMAT_FICHIER, TABLE_CIBLE, MODE_CHARGEMENT,
          STATUT, NB_ERREURS, NB_AVERTISSEMENTS, TABLE_CREEE, DT_DEBUT)
     SELECT :P_ID_EXECUTION, :P_ID_REGLE, :P_STAGE, :P_FICHIER, :v_format, :P_TABLE_CIBLE, :v_mode,
-           'EN_COURS', 0, 0, FALSE, CONVERT_TIMEZONE('Europe/Paris', CURRENT_TIMESTAMP())::TIMESTAMP_NTZ;
+           'EN_COURS', 0, 0, FALSE, BD_LEGACY_SDD_C3.BSPOC.FN_CHGT_MAINTENANT();
 
     BEGIN
-        IF (v_avec_entete AND v_nb_ignore < 1) THEN
+        IF (v_config_ko IS NOT NULL) THEN
             INSERT INTO BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_ANOMALIES (NIVEAU, CODE_ANOMALIE, MESSAGE)
-            VALUES ('ERREUR', 'CONFIG_INVALIDE',
-                    'AVEC_ENTETE = TRUE impose NB_LIGNES_A_IGNORER >= 1 (l''en-tete est la derniere ligne ignoree)');
+            SELECT 'ERREUR', 'CONFIG_INVALIDE', 'Regle ' || :P_ID_REGLE || ' de META_CHARGEMENT_FICHIER : ' || :v_config_ko;
             RAISE e_bloquant;
         END IF;
         IF (v_format = 'XLS') THEN
@@ -298,7 +334,7 @@ BEGIN
             IF (v_n = 0) THEN
                 INSERT INTO BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_ANOMALIES (NIVEAU, CODE_ANOMALIE, NUMERO_LIGNE, MESSAGE)
                 SELECT 'ERREUR', 'ENTETE_ABSENTE', :v_nb_ignore,
-                       'Ligne d''en-tete ' || :v_nb_ignore || ' absente : fichier vide ou plus court que NB_LIGNES_A_IGNORER';
+                       'Ligne d''en-tete ' || :v_nb_ignore || ' absente : fichier vide ou plus court que LIGNE_ENTETE';
                 RAISE e_bloquant;
             END IF;
         END IF;
@@ -307,8 +343,8 @@ BEGIN
             INSERT INTO BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_ANOMALIES (NIVEAU, CODE_ANOMALIE, NB_LIGNES, MESSAGE)
             SELECT IFF(:v_accepte_vide, 'AVERTISSEMENT', 'ERREUR'), 'FICHIER_VIDE', 0,
                    IFF(:v_accepte_vide,
-                       'Aucune ligne de donnees : fichier accepte (ACCEPTER_FICHIER_VIDE = TRUE)',
-                       'Aucune ligne de donnees : fichier refuse pour ne pas vider la table (ACCEPTER_FICHIER_VIDE = FALSE)');
+                       'Aucune ligne de donnees : fichier accepte (options.accepter_fichier_vide = true)',
+                       'Aucune ligne de donnees : fichier refuse pour ne pas vider la table (options.accepter_fichier_vide = false)');
             IF (NOT v_accepte_vide) THEN
                 RAISE e_bloquant;
             END IF;
@@ -323,7 +359,7 @@ BEGIN
 
         -- -------------------------------------------------------------
         -- 5. Colonnes du fichier
-        --    Avec en-tête : noms lus sur la ligne NB_LIGNES_A_IGNORER, normalisés.
+        --    Avec en-tête : noms lus sur la ligne LIGNE_ENTETE, normalisés.
         --    Sans en-tête : positions 1..N, N = nombre de champs le plus fréquent.
         -- -------------------------------------------------------------
         IF (v_avec_entete) THEN
@@ -429,7 +465,7 @@ BEGIN
 
         -- -------------------------------------------------------------
         -- 6. Table finale absente (aucune structure connue) : structure définie par ce fichier
-        --    Noms : en-tête normalisé (ou COL_001...). Types : VARCHAR, ou déduits (TYPAGE_CREATION = INFERE).
+        --    Noms : en-tête normalisé (ou COL_001...). Types : VARCHAR, ou déduits (options.typage_creation = INFERE).
         -- -------------------------------------------------------------
         SELECT COUNT(*) INTO :v_n FROM BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_COLONNES_CIBLE;
         IF (v_n = 0) THEN
@@ -543,10 +579,9 @@ BEGIN
 
         -- Colonnes du fichier absentes de la table
         INSERT INTO BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_ANOMALIES (NIVEAU, CODE_ANOMALIE, COLONNE, MESSAGE)
-        SELECT IFF(:v_accepte_plus, 'AVERTISSEMENT', 'ERREUR'), 'COLONNE_EN_PLUS',
+        SELECT 'AVERTISSEMENT', 'COLONNE_EN_PLUS',
                COALESCE(f.NOM_BRUT, 'position ' || f.POS_FICHIER),
-               IFF(:v_accepte_plus, 'Colonne du fichier absente de la table : ignoree au chargement',
-                   'Colonne du fichier absente de la table : refusee (ACCEPTER_COLONNES_EN_PLUS = FALSE)')
+               'Colonne du fichier absente de la table : ignoree au chargement'
           FROM BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_COLONNES_FICHIER f
          WHERE f.NOM_NORMALISE IS NOT NULL
            AND f.POS_FICHIER <= :v_nb_col_min
@@ -555,11 +590,9 @@ BEGIN
         -- Ordre des colonnes communes différent de celui de la table (structure changée)
         IF (v_avec_entete) THEN
             INSERT INTO BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_ANOMALIES (NIVEAU, CODE_ANOMALIE, COLONNE, NB_LIGNES, NUMERO_LIGNE, MESSAGE)
-            SELECT IFF(:v_ctrl_ordre, 'ERREUR', 'INFO'), 'ORDRE_COLONNES_CHANGE',
+            SELECT 'ERREUR', 'ORDRE_COLONNES_CHANGE',
                    LISTAGG(NOM_COLONNE, ', ') WITHIN GROUP (ORDER BY POS_FICHIER), NULL, :v_nb_ignore,
-                   IFF(:v_ctrl_ordre,
-                       'Colonnes dans un autre ordre que la table (ordre du fichier indique dans COLONNE)',
-                       'Colonnes dans un autre ordre que la table : chargees par nom (CONTROLE_ORDRE_COLONNES = FALSE)')
+                   'Colonnes dans un autre ordre que la table (ordre du fichier indique dans COLONNE)'
               FROM (SELECT NOM_COLONNE, POS_FICHIER,
                            RANK() OVER (ORDER BY POS_FICHIER)    AS RANG_FICHIER,
                            RANK() OVER (ORDER BY POSITION_CIBLE) AS RANG_TABLE
@@ -674,7 +707,7 @@ BEGIN
                            WHEN 'NOM_FICHIER'       THEN BD_LEGACY_SDD_C3.BSPOC.FN_CHGT_LITTERAL(:v_nom_court)
                            WHEN 'NUM_LIGNE_FICHIER' THEN 'b.NUM_LIGNE'
                            WHEN 'ID_EXECUTION'      THEN BD_LEGACY_SDD_C3.BSPOC.FN_CHGT_LITTERAL(:P_ID_EXECUTION)
-                           ELSE 'CONVERT_TIMEZONE(''Europe/Paris'', CURRENT_TIMESTAMP())::TIMESTAMP_NTZ'
+                           ELSE 'BD_LEGACY_SDD_C3.BSPOC.FN_CHGT_MAINTENANT()'
                        END, ', ') WITHIN GROUP (ORDER BY POSITION)
           INTO :v_tech_cols, :v_tech_vals
           FROM BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_COLONNES_CIBLE
@@ -716,7 +749,7 @@ BEGIN
          NB_LIGNES, NUMERO_LIGNE, EXEMPLE_VALEUR, MESSAGE, DT_ANOMALIE)
     SELECT :P_ID_EXECUTION, :P_ID_REGLE, :P_STAGE, :P_FICHIER, :P_TABLE_CIBLE, NIVEAU, CODE_ANOMALIE, LEFT(COLONNE, 2000),
            NB_LIGNES, NUMERO_LIGNE, LEFT(EXEMPLE_VALEUR, 1000), MESSAGE,
-           CONVERT_TIMEZONE('Europe/Paris', CURRENT_TIMESTAMP())::TIMESTAMP_NTZ
+           BD_LEGACY_SDD_C3.BSPOC.FN_CHGT_MAINTENANT()
       FROM BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_ANOMALIES;
 
     SELECT COUNT_IF(NIVEAU = 'ERREUR'), COUNT_IF(NIVEAU = 'AVERTISSEMENT'),
@@ -745,7 +778,7 @@ BEGIN
            NB_AVERTISSEMENTS          = :v_nb_avert,
            MESSAGE                    = :v_message,
            QUERY_ID_COPY              = :v_qid_copy,
-           DT_FIN                     = CONVERT_TIMEZONE('Europe/Paris', CURRENT_TIMESTAMP())::TIMESTAMP_NTZ
+           DT_FIN                     = BD_LEGACY_SDD_C3.BSPOC.FN_CHGT_MAINTENANT()
      WHERE ID_EXECUTION = :P_ID_EXECUTION
        AND STAGE        = :P_STAGE
        AND NOM_FICHIER  = :P_FICHIER

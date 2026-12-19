@@ -43,6 +43,7 @@ def deposer(session, stage):
         'clients_12a_ok.csv': 'SUQ7Tk9NO0RBVEVfTkFJU1NBTkNFO01PTlRBTlQKMTtEdXBvbnQ7MTUvMDMvMTk4NTsxMAo=',
         'clients_12b_ko.csv': 'SUQ7Tk9NCjE7RHVwb250Cg==',
         'clients_19_simulation.csv': 'SUQ7Tk9NO0RBVEVfTkFJU1NBTkNFO01PTlRBTlQKMTtTaW11bGF0aW9uOzE1LzAzLzE5ODU7MTAK',
+        'config_20_cle_inconnue.csv': 'SUQ7Tk9NO0RBVEVfTkFJU1NBTkNFO01PTlRBTlQKMTtDb25maWc7MTUvMDMvMTk4NTsxMAo=',
         'inconnu_18.txt': 'Y2VjaSBuZSBjb3JyZXNwb25kIGEgYXVjdW5lIHJlZ2xlCg==',
         'mouvements_17_append.csv': 'RXhwb3J0IGRlcyBtb3V2ZW1lbnRzIGR1IDE2LzEyLzIwMjYKREFURTtDT0RFO1FVQU5USVRFCjIwMjYtMTItMTY7QTAxOzUKMjAyNi0xMi0xNjtBMDI7LTIK',
         'produits_13_table_absente.csv': 'Q29kZSBwcm9kdWl0LExpYmVsbMOpLFByaXgsU3RvY2ssRGF0ZSBjcsOpYXRpb24sQWN0aWYKUDAwMSxDbGF2aWVyLDI1LjkwLDEwLDIwMjQtMDEtMTUsVFJVRQpQMDAyLFNvdXJpcywxMi41LDAsMjAyNC0wMi0wMSxGQUxTRQpQMDAzLCJFY3JhbiAyNywgNEsiLDM0OS45OSwzLDIwMjQtMDMtMTAsVFJVRQo=',
@@ -57,4 +58,4 @@ def deposer(session, stage):
 $$
 CALL DEPOSER_FICHIERS_TEST($STAGE_TEST_N);
 
-EXECUTE IMMEDIATE $ORDRE_LIST;   -- 20 fichiers attendus
+EXECUTE IMMEDIATE $ORDRE_LIST;   -- 21 fichiers attendus

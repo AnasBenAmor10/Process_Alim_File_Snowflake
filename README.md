@@ -10,7 +10,7 @@ Tous les objets sont créés dans `BD_LEGACY_SDD_C3.BSPOC`.
 | --- | --- |
 | Fichier `.xlsx` / `.xlsm` | converti en CSV par une procédure Python, puis chargé comme un CSV |
 | Fichier `.csv`, `.txt` délimité | lu directement (`COPY INTO`) |
-| Lignes de titre avant l'en-tête, en-tête présent ou non | `NB_LIGNES_A_IGNORER` et `AVEC_ENTETE` dans la table de règles |
+| Lignes de titre avant l'en-tête, en-tête présent ou non | `LIGNE_ENTETE` dans la table de règles (`0` = pas d'en-tête) |
 | Colonne de la table absente du fichier | **erreur**, rien n'est chargé |
 | Colonne en plus dans le fichier | chargé, **avertissement** (colonne ignorée) |
 | Ordre des colonnes changé, type incompatible, texte trop long, décimales en trop, vide dans une colonne NOT NULL | **erreur** (structure changée) |
@@ -33,8 +33,9 @@ Le tableau complet des contrôles et des codes d'anomalie est dans [`docs/MECANI
 | [`sql/03_procedure_sp_chgt_preparer_fichier.sql`](sql/03_procedure_sp_chgt_preparer_fichier.sql) | `SP_CHGT_PREPARER_FICHIER` : lecture, contrôles, chargement en table temporaire |
 | [`sql/04_procedure_sp_charger_fichiers.sql`](sql/04_procedure_sp_charger_fichiers.sql) | `SP_CHARGER_FICHIERS` : point d'entrée appelé par Airflow |
 | [`sql/05_exemple_utilisation.sql`](sql/05_exemple_utilisation.sql) | Exemples de règles, d'appels et de requêtes de suivi |
-| [`sql/06_migration_v1_vers_v2.sql`](sql/06_migration_v1_vers_v2.sql) | Reprise des règles et de l'historique de la version 1 |
-| [`tests/`](tests) | Jeu de test prêt à lancer : 20 fichiers d'exemple et le script attendu / obtenu |
+| [`sql/00_migration_v2_vers_v3.sql`](sql/00_migration_v2_vers_v3.sql) | Passage de la table de règles V2 (32 colonnes) à la V3 (12 colonnes), à lancer avant `sql/01` |
+| [`sql/06_migration_v1.sql`](sql/06_migration_v1.sql) | Reprise des règles et de l'historique de la version 1 |
+| [`tests/`](tests) | Jeu de test prêt à lancer : 21 fichiers d'exemple et le script attendu / obtenu |
 | [`CHANGELOG.md`](CHANGELOG.md) | Changements par rapport à la version 1 |
 
 ## Appel
@@ -51,10 +52,21 @@ CALL BD_LEGACY_SDD_C3.BSPOC.SP_CHARGER_FICHIERS(
 
 Même nom et mêmes quatre premiers paramètres qu'en version 1 : l'appel Airflow existant reste valable.
 
+## Déclarer un fichier
+
+Une ligne dans `META_CHARGEMENT_FICHIER` ; trois valeurs suffisent pour le cas courant (CSV `;`, en-tête en ligne 1, table remplacée) :
+
+```sql
+INSERT INTO BD_LEGACY_SDD_C3.BSPOC.META_CHARGEMENT_FICHIER (NOM_STAGE, PATTERN_FICHIER, TABLE_CIBLE)
+VALUES ('BD_LEGACY_SDD_C3.BSPOC.STG_CLIENT', 'clients_[0-9]{8}[.]csv', 'BSPOC.CLIENT');
+```
+
+Au besoin : `SEPARATEUR`, `LIGNE_ENTETE` (`0` = pas d'en-tête), `MODE_CHARGEMENT` (`APPEND`), `FEUILLE_XLSX`, et pour les cas rares `OPTIONS` en JSON (encodage, format de date, séparateur décimal...). Liste complète dans [`docs/MECANISME.md`](docs/MECANISME.md#3-table-de-règles-meta_chargement_fichier).
+
 ## Mise en place
 
 1. Exécuter dans l'ordre `sql/01` à `sql/04` (le rôle doit pouvoir créer une procédure Python avec le package `openpyxl`). Aucun stage n'est créé : les règles pointent vers tes stages existants. Pour les XLSX, le rôle doit pouvoir écrire sur le stage source (voir la documentation).
-2. Version 1 déjà en place : exécuter `sql/06_migration_v1_vers_v2.sql`, puis relire les règles reprises.
+2. Version 1 déjà en place : exécuter `sql/06_migration_v1.sql`, puis relire les règles reprises. Version 2 déjà en place : exécuter `sql/00_migration_v2_vers_v3.sql` **avant** l'étape 1.
 3. Lancer le jeu de test : renseigner ton stage existant dans `SET STAGE_TEST` en haut de `tests/01_deposer_fichiers.sql` et de `tests/02_executer_tests.sql`, puis les exécuter dans cet ordre ; la colonne `RESULTAT` doit valoir `OK` sur tous les cas. Les tests n'utilisent que le sous-dossier `tests_chargement/` du stage.
 4. Déclarer les règles réelles (voir `sql/05`), faire une simulation (`P_DRY_RUN = TRUE`), puis un vrai chargement.
 

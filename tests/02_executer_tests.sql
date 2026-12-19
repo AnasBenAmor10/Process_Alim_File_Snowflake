@@ -22,12 +22,13 @@ DELETE FROM BD_LEGACY_SDD_C3.BSPOC.LOG_CHARGEMENT_ERREUR
 DELETE FROM BD_LEGACY_SDD_C3.BSPOC.LOG_CHARGEMENT_FICHIER
  WHERE STAGE = $STAGE_TEST_N AND STARTSWITH(NOM_FICHIER, $DOSSIER_TEST);
 DELETE FROM BD_LEGACY_SDD_C3.BSPOC.META_CHARGEMENT_FICHIER
- WHERE NOM_REGLE LIKE 'TEST %' AND STARTSWITH(PATTERN_FICHIER, $DOSSIER_TEST);
+ WHERE COMMENTAIRE LIKE 'TEST %' AND STARTSWITH(PATTERN_FICHIER, $DOSSIER_TEST);
 DROP TABLE IF EXISTS BD_LEGACY_SDD_C3.BSPOC.TEST_CHGT_CLIENT;
 DROP TABLE IF EXISTS BD_LEGACY_SDD_C3.BSPOC.TEST_CHGT_PRODUIT;
 DROP TABLE IF EXISTS BD_LEGACY_SDD_C3.BSPOC.TEST_CHGT_VENTE;
 DROP TABLE IF EXISTS BD_LEGACY_SDD_C3.BSPOC.TEST_CHGT_STOCK;
 DROP TABLE IF EXISTS BD_LEGACY_SDD_C3.BSPOC.TEST_CHGT_MOUVEMENT;
+DROP TABLE IF EXISTS BD_LEGACY_SDD_C3.BSPOC.TEST_CHGT_CONFIG;
 
 -- Tables existantes avant chargement (les autres seront créées par la procédure)
 CREATE TABLE BD_LEGACY_SDD_C3.BSPOC.TEST_CHGT_CLIENT (
@@ -51,20 +52,25 @@ CREATE TABLE BD_LEGACY_SDD_C3.BSPOC.TEST_CHGT_STOCK (
 -- 2. Règles de test
 -- ---------------------------------------------------------------------
 INSERT INTO BD_LEGACY_SDD_C3.BSPOC.META_CHARGEMENT_FICHIER
-    (NOM_REGLE, NOM_STAGE, PATTERN_FICHIER, FORMAT_FICHIER, SEPARATEUR, DELIMITEUR_TEXTE, AVEC_ENTETE, NB_LIGNES_A_IGNORER,
-     NOM_FEUILLE_XLSX, SEPARATEUR_DECIMAL, FORMAT_DATE, SCHEMA_CIBLE, TABLE_CIBLE, MODE_CHARGEMENT,
-     CREER_TABLE_SI_ABSENTE, TYPAGE_CREATION, COMMENTAIRE)
-VALUES
-    ('TEST clients',   $STAGE_TEST_N, $DOSSIER_TEST || 'clients_.*[.]csv',    'AUTO', ';', '"', TRUE,  1, NULL,     ',', 'DD/MM/YYYY',
-     'BSPOC', 'TEST_CHGT_CLIENT',    'OVERWRITE', FALSE, 'VARCHAR', 'Jeu de test : table existante'),
-    ('TEST produits',  $STAGE_TEST_N, $DOSSIER_TEST || 'produits_.*[.]csv',   'AUTO', ',', '"', TRUE,  1, NULL,     '.', 'AUTO',
-     'BSPOC', 'TEST_CHGT_PRODUIT',   'OVERWRITE', TRUE,  'INFERE',  'Jeu de test : table absente, types deduits'),
-    ('TEST ventes',    $STAGE_TEST_N, $DOSSIER_TEST || 'ventes_.*[.]xlsx',    'AUTO', ';', '"', TRUE,  3, 'Ventes', '.', 'AUTO',
-     'BSPOC', 'TEST_CHGT_VENTE',     'OVERWRITE', TRUE,  'INFERE',  'Jeu de test : XLSX avec titre'),
-    ('TEST stock',     $STAGE_TEST_N, $DOSSIER_TEST || 'stock_.*[.]csv',      'AUTO', ';', '"', FALSE, 0, NULL,     '.', 'AUTO',
-     'BSPOC', 'TEST_CHGT_STOCK',     'OVERWRITE', FALSE, 'VARCHAR', 'Jeu de test : sans en-tete'),
-    ('TEST mouvements', $STAGE_TEST_N, $DOSSIER_TEST || 'mouvements_.*[.]csv', 'AUTO', ';', '"', TRUE,  2, NULL,     '.', 'AUTO',
-     'BSPOC', 'TEST_CHGT_MOUVEMENT', 'APPEND',    TRUE,  'VARCHAR', 'Jeu de test : APPEND, ligne de titre');
+    (NOM_STAGE, PATTERN_FICHIER, TABLE_CIBLE, SEPARATEUR, LIGNE_ENTETE, FEUILLE_XLSX, MODE_CHARGEMENT, OPTIONS, COMMENTAIRE)
+SELECT $STAGE_TEST_N, $DOSSIER_TEST || 'clients_.*[.]csv', 'BSPOC.TEST_CHGT_CLIENT', ';', 1, NULL, 'OVERWRITE',
+       PARSE_JSON('{"separateur_decimal": ",", "format_date": "DD/MM/YYYY"}'), 'TEST clients : table existante'
+UNION ALL
+SELECT $STAGE_TEST_N, $DOSSIER_TEST || 'produits_.*[.]csv', 'BSPOC.TEST_CHGT_PRODUIT', ',', 1, NULL, 'OVERWRITE',
+       PARSE_JSON('{"typage_creation": "INFERE"}'), 'TEST produits : table absente, types deduits'
+UNION ALL
+SELECT $STAGE_TEST_N, $DOSSIER_TEST || 'ventes_.*[.]xlsx', 'BSPOC.TEST_CHGT_VENTE', ';', 3, 'Ventes', 'OVERWRITE',
+       PARSE_JSON('{"typage_creation": "INFERE"}'), 'TEST ventes : XLSX avec titre'
+UNION ALL
+SELECT $STAGE_TEST_N, $DOSSIER_TEST || 'stock_.*[.]csv', 'BSPOC.TEST_CHGT_STOCK', ';', 0, NULL, 'OVERWRITE',
+       NULL, 'TEST stock : sans en-tete'
+UNION ALL
+SELECT $STAGE_TEST_N, $DOSSIER_TEST || 'mouvements_.*[.]csv', 'BSPOC.TEST_CHGT_MOUVEMENT', ';', 2, NULL, 'APPEND',
+       NULL, 'TEST mouvements : APPEND, ligne de titre'
+UNION ALL
+-- Règle volontairement mal renseignée (clé OPTIONS inconnue) : doit sortir CONFIG_INVALIDE
+SELECT $STAGE_TEST_N, $DOSSIER_TEST || 'config_.*[.]csv', 'BSPOC.TEST_CHGT_CONFIG', ';', 1, NULL, 'OVERWRITE',
+       PARSE_JSON('{"encodgae": "UTF8"}'), 'TEST config : cle mal orthographiee';
 
 -- ---------------------------------------------------------------------
 -- 3. Appels (P_ERREUR_SI_KO = FALSE : la procédure rend son JSON même en cas d'erreur)
@@ -96,6 +102,8 @@ CALL BD_LEGACY_SDD_C3.BSPOC.SP_CHARGER_FICHIERS(ARRAY_CONSTRUCT('@' || $STAGE_TE
 CALL BD_LEGACY_SDD_C3.BSPOC.SP_CHARGER_FICHIERS(ARRAY_CONSTRUCT(OBJECT_CONSTRUCT('stage', $STAGE_TEST_N, 'fichier', $DOSSIER_TEST || 'inconnu_18.txt')), NULL, FALSE, FALSE);
 -- 19 : simulation (P_DRY_RUN = TRUE) : contrôles complets, table finale non modifiée
 CALL BD_LEGACY_SDD_C3.BSPOC.SP_CHARGER_FICHIERS(ARRAY_CONSTRUCT('@' || $STAGE_TEST_N || '/tests_chargement/clients_19_simulation.csv'), NULL, TRUE, FALSE);
+-- 20 : règle mal renseignée (clé OPTIONS inconnue) => CONFIG_INVALIDE, rien n'est créé
+CALL BD_LEGACY_SDD_C3.BSPOC.SP_CHARGER_FICHIERS(ARRAY_CONSTRUCT('@' || $STAGE_TEST_N || '/tests_chargement/config_20_cle_inconnue.csv'), NULL, FALSE, FALSE);
 
 -- ---------------------------------------------------------------------
 -- 4. Résultats
@@ -122,7 +130,8 @@ WITH ATTENDU (NUM_TEST, FICHIER, CAS, STATUT_ATTENDU, CODE_ATTENDU) AS (
     ('16', 'stock_16_sans_entete.csv',               'Sans en-tete, par position',                   'CHARGE',                    NULL),
     ('17', 'mouvements_17_append.csv',               'APPEND rejoue (2e appel)',                     'DEJA_CHARGE',               NULL),
     ('18', 'inconnu_18.txt',                         'Aucune regle',                                 'NON_RECONNU',               'FICHIER_NON_RECONNU'),
-    ('19', 'clients_19_simulation.csv',              'Simulation',                                   'A_CHARGER',                 NULL)
+    ('19', 'clients_19_simulation.csv',              'Simulation',                                   'A_CHARGER',                 NULL),
+    ('20', 'config_20_cle_inconnue.csv',             'Cle OPTIONS mal orthographiee',                'ERREUR',                    'CONFIG_INVALIDE')
 ),
 OBTENU AS (
     SELECT *

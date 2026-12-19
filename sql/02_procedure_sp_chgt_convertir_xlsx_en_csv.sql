@@ -10,7 +10,7 @@
 --
 -- Le CSV produit : séparateur ',', délimiteur de texte '"', UTF-8, fin de ligne \n.
 -- Toutes les lignes de la feuille sont recopiées telles quelles (titres et en-tête compris),
--- avec le même nombre de colonnes sur chaque ligne : NB_LIGNES_A_IGNORER et AVEC_ENTETE
+-- avec le même nombre de colonnes sur chaque ligne : LIGNE_ENTETE
 -- de la règle s'appliquent donc comme pour un CSV.
 -- Valeurs : dates en AAAA-MM-JJ, dates-heures en AAAA-MM-JJ HH:MI:SS, booléens TRUE/FALSE,
 -- nombres sans notation locale (point décimal), formules : dernière valeur calculée par Excel.

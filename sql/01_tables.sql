@@ -2,10 +2,14 @@
 -- 01 - Objets du mécanisme de chargement de fichiers (BD_LEGACY_SDD_C3.BSPOC)
 --
 --   META_CHARGEMENT_FICHIER    : paramétrage, une ligne = une règle (famille de fichiers -> table)
+--                                3 colonnes obligatoires, le reste a une valeur par défaut
 --   LOG_CHARGEMENT_EXECUTION   : une ligne par appel de SP_CHARGER_FICHIERS
 --   LOG_CHARGEMENT_FICHIER     : une ligne par fichier reçu (lignes du fichier vs lignes chargées)
 --   LOG_CHARGEMENT_ERREUR      : une ligne par anomalie (ERREUR, AVERTISSEMENT, INFO)
---   FN_CHGT_NORMALISER_NOM, FN_CHGT_LITTERAL, FN_CHGT_TYPE_SQL : fonctions utilitaires
+--   FN_CHGT_NORMALISER_NOM, FN_CHGT_LITTERAL, FN_CHGT_TYPE_SQL, FN_CHGT_MAINTENANT : fonctions utilitaires
+--
+-- Version 2 déjà déployée (ancienne table de 32 colonnes) : exécuter d'abord
+-- sql/00_migration_v2_vers_v3.sql, qui la renomme et reprend les règles.
 --
 -- Script rejouable : CREATE ... IF NOT EXISTS pour les tables, OR REPLACE pour le reste.
 -- =====================================================================
@@ -16,41 +20,41 @@ USE SCHEMA BSPOC;
 -- 1. Paramétrage
 -- ---------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS BD_LEGACY_SDD_C3.BSPOC.META_CHARGEMENT_FICHIER (
-    ID_REGLE                   NUMBER(38,0) AUTOINCREMENT START 1 INCREMENT 1 ORDER,
-    NOM_REGLE                  VARCHAR(200),                              -- libellé lisible
-    -- Quels fichiers
-    NOM_STAGE                  VARCHAR(300)  NOT NULL,                    -- BD.SCHEMA.STAGE (sans @)
-    PATTERN_FICHIER            VARCHAR(500)  NOT NULL,                    -- regex du chemin relatif au stage (correspondance complète)
-    FORMAT_FICHIER             VARCHAR(10)   DEFAULT 'AUTO',              -- AUTO (par extension) | CSV | XLSX
-    -- Lecture du fichier
-    SEPARATEUR                 VARCHAR(5)    DEFAULT ';',                 -- caractère, ou TAB
-    DELIMITEUR_TEXTE           VARCHAR(1)    DEFAULT '"',                 -- NULL ou '' : aucun
-    ENCODAGE                   VARCHAR(30)   DEFAULT 'UTF8',              -- UTF8, ISO-8859-1, WINDOWS1252...
-    AVEC_ENTETE                BOOLEAN       DEFAULT TRUE,                -- TRUE : contrôle par nom de colonne ; FALSE : par position
-    NB_LIGNES_A_IGNORER        NUMBER(5,0)   DEFAULT 1,                   -- lignes avant les données ; si AVEC_ENTETE, l'en-tête est la dernière
-    NOM_FEUILLE_XLSX           VARCHAR(200),                              -- XLSX : feuille à lire (NULL = première)
-    SUPPRIMER_ESPACES          BOOLEAN       DEFAULT TRUE,                -- espaces autour des valeurs
-    VALEURS_NULL               VARCHAR(500)  DEFAULT '',                  -- valeurs lues comme NULL, séparées par | (ex : NULL|N/A). '' est toujours NULL
-    SEPARATEUR_DECIMAL         VARCHAR(1)    DEFAULT '.',                 -- '.' ou ','
-    FORMAT_DATE                VARCHAR(50)   DEFAULT 'AUTO',              -- ex : DD/MM/YYYY
-    FORMAT_TIMESTAMP           VARCHAR(50)   DEFAULT 'AUTO',              -- ex : DD/MM/YYYY HH24:MI:SS
-    -- Où charger
-    BASE_CIBLE                 VARCHAR(100)  DEFAULT 'BD_LEGACY_SDD_C3',
-    SCHEMA_CIBLE               VARCHAR(100)  NOT NULL,
-    TABLE_CIBLE                VARCHAR(200)  NOT NULL,
-    MODE_CHARGEMENT            VARCHAR(20)   DEFAULT 'OVERWRITE',         -- OVERWRITE (INSERT OVERWRITE) | APPEND (INSERT)
-    -- Règles de contrôle
-    CREER_TABLE_SI_ABSENTE     BOOLEAN       DEFAULT TRUE,
-    TYPAGE_CREATION            VARCHAR(10)   DEFAULT 'VARCHAR',           -- table créée : VARCHAR partout | INFERE (types déduits des données)
-    CONTROLE_ORDRE_COLONNES    BOOLEAN       DEFAULT TRUE,                -- TRUE : ordre différent de la table = erreur
-    ACCEPTER_COLONNES_EN_PLUS  BOOLEAN       DEFAULT TRUE,                -- TRUE : colonne en plus = avertissement (ignorée) ; FALSE = erreur
-    ACCEPTER_FICHIER_VIDE      BOOLEAN       DEFAULT FALSE,               -- FALSE : fichier sans donnée = erreur (évite de vider la table)
-    SEUIL_LIGNES_REJETEES      NUMBER(38,0)  DEFAULT 0,                   -- lignes illisibles tolérées (avertissement) ; au-delà = erreur
-    ACTIF                      BOOLEAN       DEFAULT TRUE,
-    COMMENTAIRE                VARCHAR(1000),
-    DT_CREATION                TIMESTAMP_NTZ DEFAULT CURRENT_TIMESTAMP(),
-    DT_MAJ                     TIMESTAMP_NTZ
+    ID_REGLE         NUMBER(38,0) AUTOINCREMENT START 1 INCREMENT 1 ORDER,
+    -- Obligatoire : quels fichiers, vers quelle table
+    NOM_STAGE        VARCHAR(300)  NOT NULL,          -- BD.SCHEMA.STAGE (sans @)
+    PATTERN_FICHIER  VARCHAR(500)  NOT NULL,          -- regex du chemin relatif au stage (correspondance complète)
+    TABLE_CIBLE      VARCHAR(300)  NOT NULL,          -- TABLE, SCHEMA.TABLE ou BD.SCHEMA.TABLE
+                                                      --   (BD par défaut : BD_LEGACY_SDD_C3, schéma par défaut : BSPOC)
+    -- Facultatif : valeurs par défaut adaptées au cas courant
+    SEPARATEUR       VARCHAR(5)    DEFAULT ';',       -- caractère, ou TAB
+    LIGNE_ENTETE     NUMBER(5,0)   DEFAULT 1,         -- numéro de la ligne d'en-tête (3 = deux lignes de titre puis l'en-tête)
+                                                      --   0 = pas d'en-tête : contrôle par position
+    MODE_CHARGEMENT  VARCHAR(10)   DEFAULT 'OVERWRITE', -- OVERWRITE (INSERT OVERWRITE) | APPEND (INSERT)
+    FEUILLE_XLSX     VARCHAR(200),                    -- XLSX : feuille à lire (NULL = première)
+    OPTIONS          VARIANT,                         -- réglages rares, en JSON, voir la liste ci-dessous (NULL = aucun)
+    ACTIF            BOOLEAN       DEFAULT TRUE,
+    COMMENTAIRE      VARCHAR(1000),                   -- libellé libre de la règle
+    DT_CREATION      TIMESTAMP_NTZ DEFAULT CURRENT_TIMESTAMP()
 );
+
+-- Clés acceptées dans OPTIONS (toutes facultatives ; une clé inconnue = erreur CONFIG_INVALIDE) :
+--   encodage              'UTF8'     UTF8, ISO-8859-1, WINDOWS1252...
+--   delimiteur_texte      '"'        caractère qui entoure les textes ; '' = aucun
+--   valeurs_null          ''         valeurs lues comme NULL, séparées par | (ex : 'NULL|N/A') ; '' est toujours NULL
+--   separateur_decimal    '.'        '.' ou ','
+--   format_date           'AUTO'     ex : 'DD/MM/YYYY'
+--   format_timestamp      'AUTO'     ex : 'DD/MM/YYYY HH24:MI:SS'
+--   supprimer_espaces     true       espaces autour des valeurs
+--   lignes_a_ignorer      0          fichier SANS en-tête (LIGNE_ENTETE = 0) : lignes de titre à sauter
+--   accepter_fichier_vide false      false : fichier sans donnée = erreur (évite de vider la table)
+--   seuil_lignes_rejetees 0          lignes illisibles tolérées (avertissement) ; au-delà = erreur
+--   typage_creation       'VARCHAR'  table créée : 'VARCHAR' partout | 'INFERE' (types déduits des données)
+--   format                'AUTO'     'AUTO' (selon l'extension) | 'CSV' | 'XLSX'
+--
+-- Règles fixes (demandes du tech lead, plus de paramètre) :
+--   colonne manquante = erreur ; colonne en plus = chargée avec avertissement ;
+--   ordre des colonnes changé = erreur ; table absente = créée à partir du fichier.
 
 -- ---------------------------------------------------------------------
 -- 2. Logs
@@ -174,4 +178,12 @@ $$
         WHEN 'TIME'          THEN 'TIME(' || COALESCE(P_PRECISION_DATE, 9) || ')'
         ELSE P_DATA_TYPE
     END
+$$;
+
+-- Heure de Paris sans fuseau, utilisée pour toutes les dates des logs
+CREATE OR REPLACE FUNCTION BD_LEGACY_SDD_C3.BSPOC.FN_CHGT_MAINTENANT()
+RETURNS TIMESTAMP_NTZ
+AS
+$$
+    CONVERT_TIMEZONE('Europe/Paris', CURRENT_TIMESTAMP())::TIMESTAMP_NTZ
 $$;

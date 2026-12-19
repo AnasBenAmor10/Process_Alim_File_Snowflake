@@ -4,30 +4,43 @@
 -- Jeu de test complet et prêt à lancer : tests/01_deposer_fichiers.sql puis tests/02_executer_tests.sql
 -- =====================================================================
 
--- 1) Déclarer une règle : les fichiers clients_AAAAMMJJ.csv du stage STG_CLIENT remplacent la table CLIENT
-INSERT INTO BD_LEGACY_SDD_C3.BSPOC.META_CHARGEMENT_FICHIER
-    (NOM_REGLE, NOM_STAGE, PATTERN_FICHIER, SEPARATEUR, AVEC_ENTETE, NB_LIGNES_A_IGNORER,
-     SCHEMA_CIBLE, TABLE_CIBLE, MODE_CHARGEMENT)
-VALUES
-    ('Clients quotidiens', 'BD_LEGACY_SDD_C3.BSPOC.STG_CLIENT', 'clients_[0-9]{8}[.]csv', ';', TRUE, 1,
-     'BSPOC', 'CLIENT', 'OVERWRITE');
+-- 1) Déclarer une règle
+--    Cas courant (CSV ';', en-tête en ligne 1, table remplacée) : 3 valeurs suffisent.
+INSERT INTO BD_LEGACY_SDD_C3.BSPOC.META_CHARGEMENT_FICHIER (NOM_STAGE, PATTERN_FICHIER, TABLE_CIBLE)
+VALUES ('BD_LEGACY_SDD_C3.BSPOC.STG_CLIENT', 'clients_[0-9]{8}[.]csv', 'BSPOC.CLIENT');
 
--- Règle XLSX : feuille "Export", deux lignes de titre puis l'en-tête (=> 3 lignes à ignorer),
--- table créée au premier chargement avec des types déduits des données
-INSERT INTO BD_LEGACY_SDD_C3.BSPOC.META_CHARGEMENT_FICHIER
-    (NOM_REGLE, NOM_STAGE, PATTERN_FICHIER, AVEC_ENTETE, NB_LIGNES_A_IGNORER, NOM_FEUILLE_XLSX,
-     SCHEMA_CIBLE, TABLE_CIBLE, MODE_CHARGEMENT, CREER_TABLE_SI_ABSENTE, TYPAGE_CREATION)
-VALUES
-    ('Budget mensuel', 'BD_LEGACY_SDD_C3.BSPOC.STG_FINANCE', 'budget/budget_.*[.]xlsx', TRUE, 3, 'Export',
-     'BSPOC', 'BUDGET', 'OVERWRITE', TRUE, 'INFERE');
+-- XLSX : feuille "Export", deux lignes de titre puis l'en-tête (en-tête en ligne 3)
+INSERT INTO BD_LEGACY_SDD_C3.BSPOC.META_CHARGEMENT_FICHIER (NOM_STAGE, PATTERN_FICHIER, TABLE_CIBLE, LIGNE_ENTETE, FEUILLE_XLSX)
+VALUES ('BD_LEGACY_SDD_C3.BSPOC.STG_FINANCE', 'budget/budget_.*[.]xlsx', 'BSPOC.BUDGET', 3, 'Export');
 
--- Règle sans en-tête, ajout (APPEND) : colonnes du fichier = colonnes de la table, dans l'ordre
+-- Sans en-tête, tabulation, ajout (APPEND) : colonnes du fichier = colonnes de la table, dans l'ordre
 INSERT INTO BD_LEGACY_SDD_C3.BSPOC.META_CHARGEMENT_FICHIER
-    (NOM_REGLE, NOM_STAGE, PATTERN_FICHIER, SEPARATEUR, AVEC_ENTETE, NB_LIGNES_A_IGNORER,
-     SCHEMA_CIBLE, TABLE_CIBLE, MODE_CHARGEMENT, CREER_TABLE_SI_ABSENTE)
-VALUES
-    ('Mouvements de stock', 'BD_LEGACY_SDD_C3.BSPOC.STG_STOCK', 'mvt_.*[.]txt', 'TAB', FALSE, 0,
-     'BSPOC', 'MOUVEMENT_STOCK', 'APPEND', FALSE);
+    (NOM_STAGE, PATTERN_FICHIER, TABLE_CIBLE, SEPARATEUR, LIGNE_ENTETE, MODE_CHARGEMENT, COMMENTAIRE)
+VALUES ('BD_LEGACY_SDD_C3.BSPOC.STG_STOCK', 'mvt_.*[.]txt', 'BSPOC.MOUVEMENT_STOCK', 'TAB', 0, 'APPEND', 'Mouvements de stock');
+
+-- Réglages rares dans OPTIONS (JSON). Snowflake refuse PARSE_JSON dans VALUES : utiliser INSERT ... SELECT.
+INSERT INTO BD_LEGACY_SDD_C3.BSPOC.META_CHARGEMENT_FICHIER (NOM_STAGE, PATTERN_FICHIER, TABLE_CIBLE, OPTIONS)
+SELECT 'BD_LEGACY_SDD_C3.BSPOC.STG_FINANCE', 'compta/ecritures_.*[.]csv', 'BSPOC.ECRITURE',
+       PARSE_JSON('{"encodage": "WINDOWS1252", "separateur_decimal": ",", "format_date": "DD/MM/YYYY"}');
+
+-- Modifier une règle existante : un seul réglage
+UPDATE BD_LEGACY_SDD_C3.BSPOC.META_CHARGEMENT_FICHIER
+   SET OPTIONS = OBJECT_INSERT(COALESCE(OPTIONS, OBJECT_CONSTRUCT()), 'valeurs_null', 'NULL|N/A', TRUE)
+ WHERE TABLE_CIBLE = 'BSPOC.ECRITURE';
+
+-- Voir les règles avec leurs valeurs effectives (valeurs par défaut appliquées)
+SELECT ID_REGLE, ACTIF, NOM_STAGE, PATTERN_FICHIER, TABLE_CIBLE,
+       COALESCE(SEPARATEUR, ';')                                     AS SEPARATEUR,
+       COALESCE(LIGNE_ENTETE, 1)                                     AS LIGNE_ENTETE,
+       COALESCE(MODE_CHARGEMENT, 'OVERWRITE')                        AS MODE_CHARGEMENT,
+       FEUILLE_XLSX,
+       COALESCE(OPTIONS:encodage::VARCHAR, 'UTF8')                   AS ENCODAGE,
+       COALESCE(OPTIONS:separateur_decimal::VARCHAR, '.')            AS SEPARATEUR_DECIMAL,
+       COALESCE(OPTIONS:format_date::VARCHAR, 'AUTO')                AS FORMAT_DATE,
+       OPTIONS,
+       COMMENTAIRE
+  FROM BD_LEGACY_SDD_C3.BSPOC.META_CHARGEMENT_FICHIER
+ ORDER BY ID_REGLE;
 
 -- 2) Simulation : tous les contrôles, aucune écriture en table finale
 CALL BD_LEGACY_SDD_C3.BSPOC.SP_CHARGER_FICHIERS(
