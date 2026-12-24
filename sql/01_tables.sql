@@ -3,9 +3,9 @@
 --
 --   META_CHARGEMENT_FICHIER    : paramétrage, une ligne = une règle (famille de fichiers -> table)
 --                                3 colonnes obligatoires, le reste a une valeur par défaut
---   LOG_CHARGEMENT_EXECUTION   : une ligne par appel de SP_CHARGER_FICHIERS
 --   LOG_CHARGEMENT_FICHIER     : une ligne par fichier reçu (lignes du fichier vs lignes chargées)
 --   LOG_CHARGEMENT_ERREUR      : une ligne par anomalie (ERREUR, AVERTISSEMENT, INFO)
+--   V_CHARGEMENT_EXECUTION     : vue, une ligne par appel, calculée depuis LOG_CHARGEMENT_FICHIER
 --   FN_CHGT_NORMALISER_NOM, FN_CHGT_LITTERAL, FN_CHGT_TYPE_SQL, FN_CHGT_MAINTENANT : fonctions utilitaires
 --
 -- Version 2 déjà déployée (ancienne table de 32 colonnes) : exécuter d'abord
@@ -59,31 +59,6 @@ CREATE TABLE IF NOT EXISTS BD_LEGACY_SDD_C3.BSPOC.META_CHARGEMENT_FICHIER (
 -- ---------------------------------------------------------------------
 -- 2. Logs
 -- ---------------------------------------------------------------------
-CREATE TABLE IF NOT EXISTS BD_LEGACY_SDD_C3.BSPOC.LOG_CHARGEMENT_EXECUTION (
-    ID_EXECUTION               VARCHAR(36),
-    DT_DEBUT                   TIMESTAMP_NTZ,
-    DT_FIN                     TIMESTAMP_NTZ,
-    DUREE_SECONDES             NUMBER(38,0),
-    UTILISATEUR                VARCHAR(200),
-    ROLE_EXECUTION             VARCHAR(200),
-    ENTREPOT                   VARCHAR(200),
-    MODE_SIMULATION            BOOLEAN,
-    FORCER                     BOOLEAN,
-    NB_FICHIERS_RECUS          NUMBER(38,0),
-    NB_FICHIERS_CHARGES        NUMBER(38,0),      -- CHARGE + CHARGE_AVEC_AVERTISSEMENT (A_CHARGER en simulation)
-    NB_FICHIERS_DEJA_CHARGES   NUMBER(38,0),
-    NB_FICHIERS_EN_ERREUR      NUMBER(38,0),
-    NB_FICHIERS_ANNULES        NUMBER(38,0),
-    NB_FICHIERS_NON_RECONNUS   NUMBER(38,0),
-    NB_FICHIERS_AMBIGUS        NUMBER(38,0),
-    NB_AVERTISSEMENTS          NUMBER(38,0),
-    NB_LIGNES_CHARGEES         NUMBER(38,0),
-    STATUT                     VARCHAR(30),       -- EN_COURS | SUCCES | SUCCES_AVEC_AVERTISSEMENTS | PARTIEL | ECHEC
-                                                  -- | AUCUN_FICHIER | SIMULATION_OK | SIMULATION_KO
-    MESSAGE                    VARCHAR,
-    PARAMETRES                 VARIANT            -- liste reçue et paramètres d'appel
-);
-
 CREATE TABLE IF NOT EXISTS BD_LEGACY_SDD_C3.BSPOC.LOG_CHARGEMENT_FICHIER (
     ID_EXECUTION               VARCHAR(36),
     ID_REGLE                   NUMBER(38,0),
@@ -128,6 +103,38 @@ CREATE TABLE IF NOT EXISTS BD_LEGACY_SDD_C3.BSPOC.LOG_CHARGEMENT_ERREUR (
     MESSAGE                    VARCHAR,
     DT_ANOMALIE                TIMESTAMP_NTZ
 );
+
+-- ---------------------------------------------------------------------
+-- 2 bis. Vue de synthèse par appel (remplace l'ancienne table LOG_CHARGEMENT_EXECUTION)
+-- ---------------------------------------------------------------------
+CREATE OR REPLACE VIEW BD_LEGACY_SDD_C3.BSPOC.V_CHARGEMENT_EXECUTION AS
+SELECT ID_EXECUTION,
+       MIN(DT_DEBUT)                                                  AS DT_DEBUT,
+       MAX(DT_FIN)                                                    AS DT_FIN,
+       DATEDIFF('second', MIN(DT_DEBUT), MAX(DT_FIN))                 AS DUREE_SECONDES,
+       COUNT(*)                                                       AS NB_FICHIERS_RECUS,
+       COUNT_IF(STATUT IN ('CHARGE', 'CHARGE_AVEC_AVERTISSEMENT'))    AS NB_FICHIERS_CHARGES,
+       COUNT_IF(STATUT = 'DEJA_CHARGE')                               AS NB_FICHIERS_DEJA_CHARGES,
+       COUNT_IF(STATUT = 'ERREUR')                                    AS NB_FICHIERS_EN_ERREUR,
+       COUNT_IF(STATUT = 'ANNULE')                                    AS NB_FICHIERS_ANNULES,
+       COUNT_IF(STATUT = 'NON_RECONNU')                               AS NB_FICHIERS_NON_RECONNUS,
+       COUNT_IF(STATUT = 'AMBIGU')                                    AS NB_FICHIERS_AMBIGUS,
+       COUNT_IF(STATUT = 'A_CHARGER')                                 AS NB_FICHIERS_A_CHARGER,
+       COALESCE(SUM(NB_AVERTISSEMENTS), 0)                            AS NB_AVERTISSEMENTS,
+       COALESCE(SUM(NB_LIGNES_TABLE_FINALE), 0)                       AS NB_LIGNES_CHARGEES,
+       CASE
+           WHEN COUNT_IF(STATUT = 'EN_COURS') > 0                                  THEN 'EN_COURS'
+           WHEN COUNT_IF(STATUT = 'A_CHARGER') > 0
+                AND COUNT_IF(STATUT IN ('ERREUR', 'NON_RECONNU', 'AMBIGU')) = 0     THEN 'SIMULATION_OK'
+           WHEN COUNT_IF(STATUT = 'A_CHARGER') > 0                                 THEN 'SIMULATION_KO'
+           WHEN COUNT_IF(STATUT IN ('ERREUR', 'NON_RECONNU', 'AMBIGU', 'ANNULE')) = 0
+                AND COALESCE(SUM(NB_AVERTISSEMENTS), 0) > 0                         THEN 'SUCCES_AVEC_AVERTISSEMENTS'
+           WHEN COUNT_IF(STATUT IN ('ERREUR', 'NON_RECONNU', 'AMBIGU', 'ANNULE')) = 0 THEN 'SUCCES'
+           WHEN COUNT_IF(STATUT IN ('CHARGE', 'CHARGE_AVEC_AVERTISSEMENT')) = 0    THEN 'ECHEC'
+           ELSE 'PARTIEL'
+       END                                                            AS STATUT
+  FROM BD_LEGACY_SDD_C3.BSPOC.LOG_CHARGEMENT_FICHIER
+ GROUP BY ID_EXECUTION;
 
 -- ---------------------------------------------------------------------
 -- 3. Fonctions utilitaires

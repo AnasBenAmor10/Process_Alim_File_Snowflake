@@ -28,7 +28,7 @@ Le tableau complet des contrôles et des codes d'anomalie est dans [`docs/MECANI
 | Fichier | Rôle |
 | --- | --- |
 | [`docs/MECANISME.md`](docs/MECANISME.md) | Architecture, déroulé, contrôles, statuts, codes d'anomalie, droits, points à valider |
-| [`sql/01_tables.sql`](sql/01_tables.sql) | `META_CHARGEMENT_FICHIER` (règles), `LOG_CHARGEMENT_EXECUTION`, `LOG_CHARGEMENT_FICHIER`, `LOG_CHARGEMENT_ERREUR`, fonctions utilitaires (aucun stage créé) |
+| [`sql/01_tables.sql`](sql/01_tables.sql) | 3 tables : `META_CHARGEMENT_FICHIER` (règles), `LOG_CHARGEMENT_FICHIER`, `LOG_CHARGEMENT_ERREUR` ; la vue `V_CHARGEMENT_EXECUTION` (synthèse par appel) ; fonctions utilitaires (aucun stage créé) |
 | [`sql/02_procedure_sp_chgt_convertir_xlsx_en_csv.sql`](sql/02_procedure_sp_chgt_convertir_xlsx_en_csv.sql) | `SP_CHGT_CONVERTIR_XLSX_EN_CSV` (Python, openpyxl) |
 | [`sql/03_procedure_sp_chgt_preparer_fichier.sql`](sql/03_procedure_sp_chgt_preparer_fichier.sql) | `SP_CHGT_PREPARER_FICHIER` : lecture, contrôles, chargement en table temporaire |
 | [`sql/04_procedure_sp_charger_fichiers.sql`](sql/04_procedure_sp_charger_fichiers.sql) | `SP_CHARGER_FICHIERS` : point d'entrée appelé par Airflow |

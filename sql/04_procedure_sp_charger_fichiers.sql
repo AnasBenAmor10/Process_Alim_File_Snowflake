@@ -26,7 +26,7 @@
 --   P_FORCER       TRUE = recharge en mode APPEND un fichier déjà chargé
 --
 -- Retour : VARIANT {id_execution, statut, nb_fichiers_recus, nb_fichiers_charges, ..., nb_lignes_chargees}
--- Suivi  : LOG_CHARGEMENT_EXECUTION, LOG_CHARGEMENT_FICHIER, LOG_CHARGEMENT_ERREUR (même ID_EXECUTION)
+-- Suivi  : V_CHARGEMENT_EXECUTION (vue), LOG_CHARGEMENT_FICHIER, LOG_CHARGEMENT_ERREUR (même ID_EXECUTION)
 -- =====================================================================
 
 -- ---------------------------------------------------------------------
@@ -83,7 +83,7 @@ EXECUTE AS CALLER
 AS
 $$
 DECLARE
-    e_ko    EXCEPTION (-20001, 'SP_CHARGER_FICHIERS : au moins un fichier en erreur. Voir LOG_CHARGEMENT_EXECUTION, LOG_CHARGEMENT_FICHIER et LOG_CHARGEMENT_ERREUR (derniere execution).');
+    e_ko    EXCEPTION (-20001, 'SP_CHARGER_FICHIERS : au moins un fichier en erreur. Voir V_CHARGEMENT_EXECUTION, LOG_CHARGEMENT_FICHIER et LOG_CHARGEMENT_ERREUR (derniere execution).');
     e_param EXCEPTION (-20002, 'SP_CHARGER_FICHIERS : liste de fichiers absente (P_FICHIERS NULL).');
 
     v_run            VARCHAR DEFAULT UUID_STRING();
@@ -146,11 +146,7 @@ BEGIN
     v_stage_defaut := UPPER(LTRIM(TRIM(COALESCE(P_STAGE, '')), '@'));
     v_t0           := BD_LEGACY_SDD_C3.BSPOC.FN_CHGT_MAINTENANT();
 
-    INSERT INTO BD_LEGACY_SDD_C3.BSPOC.LOG_CHARGEMENT_EXECUTION
-        (ID_EXECUTION, DT_DEBUT, UTILISATEUR, ROLE_EXECUTION, ENTREPOT, MODE_SIMULATION, FORCER, STATUT, PARAMETRES)
-    SELECT :v_run, :v_t0, CURRENT_USER(), CURRENT_ROLE(), CURRENT_WAREHOUSE(), :v_dry, :v_forcer, 'EN_COURS',
-           OBJECT_CONSTRUCT('fichiers', :P_FICHIERS, 'stage', :P_STAGE, 'dry_run', :v_dry,
-                            'erreur_si_ko', :P_ERREUR_SI_KO, 'forcer', :v_forcer);
+    -- (plus de LOG_CHARGEMENT_EXECUTION : la synthèse par appel est la vue V_CHARGEMENT_EXECUTION)
 
     BEGIN
         -- -------------------------------------------------------------
@@ -538,14 +534,6 @@ BEGIN
             v_statut := 'ECHEC';
         END IF;
 
-        v_maintenant := BD_LEGACY_SDD_C3.BSPOC.FN_CHGT_MAINTENANT();
-        UPDATE BD_LEGACY_SDD_C3.BSPOC.LOG_CHARGEMENT_EXECUTION
-           SET DT_FIN = :v_maintenant, DUREE_SECONDES = DATEDIFF('second', DT_DEBUT, :v_maintenant),
-               NB_FICHIERS_RECUS = :v_nb_recus, NB_FICHIERS_CHARGES = :v_nb_charges, NB_FICHIERS_DEJA_CHARGES = :v_nb_deja,
-               NB_FICHIERS_EN_ERREUR = :v_nb_erreur, NB_FICHIERS_ANNULES = :v_nb_annules,
-               NB_FICHIERS_NON_RECONNUS = :v_nb_nr, NB_FICHIERS_AMBIGUS = :v_nb_amb,
-               NB_AVERTISSEMENTS = :v_nb_avert, NB_LIGNES_CHARGEES = :v_nb_lignes, STATUT = :v_statut
-         WHERE ID_EXECUTION = :v_run;
 
         v_resultat := OBJECT_CONSTRUCT(
             'id_execution', v_run, 'run_id', v_run, 'statut', v_statut, 'simulation', v_dry,
@@ -559,14 +547,9 @@ BEGIN
         DROP TABLE IF EXISTS BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_CORRESPONDANCE;
     EXCEPTION
         WHEN OTHER THEN
-            -- Erreur inattendue : exécution fermée en ECHEC, tables temporaires supprimées, erreur relancée
+            -- Erreur inattendue : tables temporaires supprimées, erreur relancée (visible côté Airflow)
             v_err := SQLERRM;
             ROLLBACK;
-            v_maintenant := BD_LEGACY_SDD_C3.BSPOC.FN_CHGT_MAINTENANT();
-            UPDATE BD_LEGACY_SDD_C3.BSPOC.LOG_CHARGEMENT_EXECUTION
-               SET DT_FIN = :v_maintenant, DUREE_SECONDES = DATEDIFF('second', DT_DEBUT, :v_maintenant),
-                   STATUT = 'ECHEC', MESSAGE = :v_err
-             WHERE ID_EXECUTION = :v_run;
             DROP TABLE IF EXISTS BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_CIBLE;
             DROP TABLE IF EXISTS BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_COLONNES_CIBLE;
             -- CSV temporaires issus des XLSX

@@ -28,7 +28,7 @@ flowchart TD
     N --> S[Suppression des tables temporaires et des CSV convertis]
     Q --> S
     R --> S
-    S --> T[Bilan dans LOG_CHARGEMENT_EXECUTION, JSON rendu à Airflow]
+    S --> T[Bilan dans la vue V_CHARGEMENT_EXECUTION, JSON rendu à Airflow]
 ```
 
 Principes :
@@ -44,7 +44,7 @@ Principes :
 | Objet | Type | Rôle |
 | --- | --- | --- |
 | `META_CHARGEMENT_FICHIER` | table | Une ligne par règle : quel fichier va dans quelle table, et comment le lire |
-| `LOG_CHARGEMENT_EXECUTION` | table | Une ligne par appel de `SP_CHARGER_FICHIERS` |
+| `V_CHARGEMENT_EXECUTION` | vue | Une ligne par appel de `SP_CHARGER_FICHIERS`, calculée depuis `LOG_CHARGEMENT_FICHIER` |
 | `LOG_CHARGEMENT_FICHIER` | table | Une ligne par fichier et par appel : statut, comptes de lignes, table créée ou non |
 | `LOG_CHARGEMENT_ERREUR` | table | Une ligne par anomalie : niveau, code, colonne, nombre de lignes, première ligne, exemple de valeur |
 | `FN_CHGT_NORMALISER_NOM` | fonction | Normalise un nom de colonne (majuscules, sans accent, `_`) |
@@ -107,7 +107,7 @@ Un fichier doit correspondre à **une seule** règle active (stage et pattern). 
 
 ### 4.1 `SP_CHARGER_FICHIERS`
 
-1. Ouvre une ligne `EN_COURS` dans `LOG_CHARGEMENT_EXECUTION` (utilisateur, rôle, entrepôt, paramètres).
+1. Crée l'identifiant d'exécution (`ID_EXECUTION`), repris dans toutes les lignes de log de l'appel.
 2. Lit la liste : chaîne `@BASE.SCHEMA.STAGE/chemin`, chaîne relative avec `P_STAGE`, ou objet `{"stage": ..., "fichier": ...}`.
 3. Cherche la règle de chaque fichier : `NON_RECONNU` si aucune, `AMBIGU` si plusieurs, `DEJA_CHARGE` si le fichier a déjà été chargé en `APPEND` (sauf `P_FORCER = TRUE`).
 4. Pour chaque table cible :
@@ -190,7 +190,16 @@ Chaque anomalie de données indique la colonne, le nombre de lignes concernées,
 
 **Fichier** (`LOG_CHARGEMENT_FICHIER.STATUT`) : `EN_COURS`, `VALIDE` (contrôlé, en attente d'écriture), `A_CHARGER` (simulation), `CHARGE`, `CHARGE_AVEC_AVERTISSEMENT`, `ERREUR`, `ANNULE`, `NON_RECONNU`, `AMBIGU`, `DEJA_CHARGE`.
 
-**Exécution** (`LOG_CHARGEMENT_EXECUTION.STATUT`) : `EN_COURS`, `AUCUN_FICHIER`, `SIMULATION_OK`, `SIMULATION_KO`, `SUCCES`, `SUCCES_AVEC_AVERTISSEMENTS`, `PARTIEL` (au moins une table chargée et au moins un fichier en erreur), `ECHEC`.
+**Exécution** (`V_CHARGEMENT_EXECUTION.STATUT`, et `statut` du JSON rendu) : `EN_COURS`, `SIMULATION_OK`, `SIMULATION_KO`, `SUCCES`, `SUCCES_AVEC_AVERTISSEMENTS`, `PARTIEL` (au moins une table chargée et au moins un fichier en erreur), `ECHEC` ; `AUCUN_FICHIER` seulement dans le JSON.
+
+Il n'y a plus de table de log par appel : `V_CHARGEMENT_EXECUTION` recalcule le bilan de chaque appel à partir de `LOG_CHARGEMENT_FICHIER`. Ce qui n'est plus gardé :
+
+- les informations d'appel : utilisateur, rôle, entrepôt, paramètres reçus (liste des fichiers, `P_DRY_RUN`, `P_FORCER`...) ; l'historique des requêtes Snowflake (`QUERY_HISTORY`) reste la source pour les retrouver ;
+- la trace d'un appel qui échoue avant le premier fichier (liste illisible, erreur technique au départ) : aucune ligne n'est écrite, l'erreur n'est visible que côté Airflow ;
+- les appels sans aucun fichier (`AUCUN_FICHIER`) : ils n'apparaissent pas dans la vue (le JSON rendu à Airflow garde ce statut) ;
+- une simulation dont tous les fichiers sont refusés ressort `ECHEC` dans la vue (pas de fichier `A_CHARGER`), alors que le JSON rendu dit `SIMULATION_KO`.
+- après une erreur imprévue en cours d'appel, les fichiers déjà journalisés peuvent rester `EN_COURS` ou `VALIDE` : la vue montre alors l'appel `EN_COURS`.
+
 
 **Comptes de lignes** dans `LOG_CHARGEMENT_FICHIER` : `NB_LIGNES_FICHIER` (lignes de données lues), `NB_LIGNES_VIDES`, `NB_LIGNES_REJETEES`, `NB_LIGNES_TABLE_TEMPORAIRE`, `NB_LIGNES_TABLE_FINALE`, `ECART_LIGNES`.
 
@@ -213,7 +222,7 @@ Le détail par fichier est dans `LOG_CHARGEMENT_FICHIER` (filtrer sur `ID_EXECUT
 La procédure s'exécute avec les droits de l'appelant (`EXECUTE AS CALLER`). Le rôle qui l'appelle a besoin de :
 
 - `USAGE` sur la base et le schéma `BD_LEGACY_SDD_C3.BSPOC`, et sur les procédures et fonctions ;
-- `SELECT`, `INSERT`, `UPDATE` sur les quatre tables `META_` / `LOG_CHARGEMENT_*` ;
+- `SELECT`, `INSERT`, `UPDATE` sur les trois tables `META_CHARGEMENT_FICHIER`, `LOG_CHARGEMENT_FICHIER`, `LOG_CHARGEMENT_ERREUR`, et `SELECT` sur la vue `V_CHARGEMENT_EXECUTION` ;
 - `USAGE` (stage externe) ou `READ` (stage interne) sur les stages de dépôt ;
 - pour les XLSX : `WRITE` en plus sur le stage où arrive le fichier, car le CSV converti y est écrit temporairement. Un stage externe en lecture seule ne convient pas pour les XLSX : la conversion échoue (`CONVERSION_XLSX`). Les CSV, eux, se chargent depuis n'importe quel stage lisible ;
 - `CREATE TEMPORARY TABLE` (inclus dans `CREATE TABLE`) sur `BSPOC` ;
@@ -274,7 +283,8 @@ En fin de script, un appel commenté vérifie le comportement Airflow : avec `P_
 - renomme l'ancienne table en `META_CHARGEMENT_FICHIER_V2` (gardée) ;
 - crée la nouvelle table et reprend les règles avec les mêmes `ID_REGLE` ;
 - ne met dans `OPTIONS` que les réglages différents de la valeur par défaut ;
-- liste les règles V2 qui utilisaient un réglage devenu fixe (`CONTROLE_ORDRE_COLONNES`, `ACCEPTER_COLONNES_EN_PLUS`, `CREER_TABLE_SI_ABSENTE` à `FALSE`).
+- liste les règles V2 qui utilisaient un réglage devenu fixe (`CONTROLE_ORDRE_COLONNES`, `ACCEPTER_COLONNES_EN_PLUS`, `CREER_TABLE_SI_ABSENTE` à `FALSE`) ;
+- laisse en place l'ancienne table `LOG_CHARGEMENT_EXECUTION`, qui n'est plus alimentée (le bilan par appel est la vue `V_CHARGEMENT_EXECUTION`) ; elle peut être supprimée à la main.
 
 ## 12. Limites connues
 

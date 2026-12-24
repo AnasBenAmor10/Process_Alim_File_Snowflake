@@ -1,7 +1,7 @@
 -- =====================================================================
 -- TESTS 02 - Règles de test, appels de la procédure et comparaison attendu / obtenu
 --
--- Prérequis : sql/01 à sql/04 déployés, puis tests/01_deposer_fichiers.sql exécuté.
+-- Version 3 tables (vue V_CHARGEMENT_EXECUTION). Prérequis : sql/01 à sql/04 déployés, puis tests/01_deposer_fichiers.sql exécuté.
 -- Tables préfixées TEST_CHGT_, règles nommées 'TEST ...', fichiers limités au sous-dossier
 -- tests_chargement/ du stage : rien d'autre n'est touché.
 -- Lancer le script en entier (Run All), puis lire les résultats des requêtes de la section 4.
@@ -179,9 +179,10 @@ SELECT NOM_FICHIER, NIVEAU, CODE_ANOMALIE, COLONNE, NB_LIGNES, NUMERO_LIGNE, EXE
 
 -- 4.4 Exécutions
 SELECT ID_EXECUTION, STATUT, NB_FICHIERS_RECUS, NB_FICHIERS_CHARGES, NB_FICHIERS_EN_ERREUR, NB_FICHIERS_ANNULES,
-       NB_FICHIERS_DEJA_CHARGES, NB_FICHIERS_NON_RECONNUS, NB_LIGNES_CHARGEES, DUREE_SECONDES, MESSAGE
-  FROM BD_LEGACY_SDD_C3.BSPOC.LOG_CHARGEMENT_EXECUTION
- WHERE ARRAY_TO_STRING(PARAMETRES:fichiers::ARRAY, ',') ILIKE '%tests_chargement/%'
+       NB_FICHIERS_DEJA_CHARGES, NB_FICHIERS_NON_RECONNUS, NB_LIGNES_CHARGEES, DUREE_SECONDES
+  FROM BD_LEGACY_SDD_C3.BSPOC.V_CHARGEMENT_EXECUTION
+ WHERE ID_EXECUTION IN (SELECT ID_EXECUTION FROM BD_LEGACY_SDD_C3.BSPOC.LOG_CHARGEMENT_FICHIER
+                         WHERE STARTSWITH(NOM_FICHIER, $DOSSIER_TEST))
  ORDER BY DT_DEBUT;
 
 -- 5. Test du mode Airflow (P_ERREUR_SI_KO = TRUE, valeur par défaut) : cet appel DOIT échouer

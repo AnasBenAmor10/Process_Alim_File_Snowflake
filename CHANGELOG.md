@@ -22,7 +22,12 @@
 - `sql/00_migration_v2_vers_v3.sql` : renomme l'ancienne table en `META_CHARGEMENT_FICHIER_V2`, crée la nouvelle et reprend les règles avec les mêmes `ID_REGLE`.
 - `sql/06_migration_v1_vers_v2.sql` renommé `sql/06_migration_v1.sql` et adapté à la nouvelle table.
 
-Logs, procédures, appel Airflow et paramètres de `SP_CHARGER_FICHIERS` inchangés.
+**3 tables au lieu de 4**
+- `LOG_CHARGEMENT_EXECUTION` est supprimée : la vue `V_CHARGEMENT_EXECUTION` donne le bilan de chaque appel (comptes de fichiers, lignes chargées, durée, statut), calculé depuis `LOG_CHARGEMENT_FICHIER`. `SP_CHARGER_FICHIERS` n'écrit plus de ligne par appel.
+- Ce qui n'est plus gardé : utilisateur, rôle, entrepôt et paramètres de l'appel ; la trace d'un appel qui échoue avant le premier fichier ; les appels sans fichier (`AUCUN_FICHIER`, encore dans le JSON rendu). Une simulation dont tous les fichiers sont refusés ressort `ECHEC` dans la vue et `SIMULATION_KO` dans le JSON.
+- Une table `LOG_CHARGEMENT_EXECUTION` déjà créée n'est pas supprimée par les scripts : elle reste consultable et peut être supprimée à la main.
+
+Procédures de contrôle, appel Airflow, paramètres et JSON rendu de `SP_CHARGER_FICHIERS` inchangés.
 
 ## Version 2 (branche feature/refonte-chargement-fichiers)
 
@@ -46,7 +51,7 @@ Refonte demandée par le tech lead.
 
 **Tables (noms explicites)**
 - `META_TABLE_FICHIER` → `META_CHARGEMENT_FICHIER`
-- `LOG_RUN` → `LOG_CHARGEMENT_EXECUTION`
+- `LOG_RUN` → `LOG_CHARGEMENT_EXECUTION` (remplacée par la vue `V_CHARGEMENT_EXECUTION` en version 3)
 - `LOG_FICHIER` → `LOG_CHARGEMENT_FICHIER` (lignes du fichier, lignes en table temporaire, lignes en table finale, écart)
 - nouvelle `LOG_CHARGEMENT_ERREUR` : une ligne par anomalie (niveau, code, colonne, nombre de lignes, première ligne, exemple de valeur)
 - Vue `V_FICHIERS_CHARGES` non reprise : le suivi se lit directement dans `LOG_CHARGEMENT_FICHIER` (requêtes dans `sql/05`)

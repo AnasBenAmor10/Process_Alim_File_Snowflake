@@ -100,3 +100,7 @@ SELECT ID_REGLE, SCHEMA_CIBLE, TABLE_CIBLE,
 
 -- Quand tout est validé, l'ancienne table peut être supprimée :
 -- DROP TABLE BD_LEGACY_SDD_C3.BSPOC.META_CHARGEMENT_FICHIER_V2;
+
+-- 5) LOG_CHARGEMENT_EXECUTION (V2) n'est plus alimentée : le bilan par appel est la vue V_CHARGEMENT_EXECUTION
+--    (créée par sql/01). L'ancienne table reste consultable ; à supprimer à la main quand elle ne sert plus :
+-- DROP TABLE BD_LEGACY_SDD_C3.BSPOC.LOG_CHARGEMENT_EXECUTION;
