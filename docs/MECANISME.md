@@ -99,7 +99,7 @@ VALUES ('BD_LEGACY_SDD_C3.BSPOC.STG_CLIENT', 'clients_[0-9]{8}[.]csv', 'ED_UPLOA
 | `supprimer_espaces` | `true` | Retire les espaces autour des valeurs |
 | `lignes_a_ignorer` | `0` | Fichier **sans** en-tête (`LIGNE_ENTETE = 0`) précédé de lignes de titre |
 | `accepter_fichier_vide` | `false` | Fichier sans ligne de données = succès (`true`) ou erreur (`false`) |
-| `seuil_lignes_rejetees` | aucune limite | Nombre maximum de lignes écartées (illisibles, mal formées, valeurs en défaut) ; au-delà, le fichier est refusé (`TROP_DE_LIGNES_ECARTEES`) |
+| `seuil_lignes_rejetees` | `5` | Pourcentage maximum de lignes écartées (illisibles, mal formées, valeurs en défaut), calculé sur les lignes de données lues (hors en-tête et lignes vides) ; au-delà, le fichier est refusé (`TROP_DE_LIGNES_ECARTEES`). Valeur entre 0 et 100, décimales possibles |
 | `typage_creation` | `VARCHAR` | Table créée : tout en `VARCHAR`, ou `INFERE` (types déduits des valeurs) |
 | `format` | `AUTO` | `AUTO` (selon l'extension), `CSV` ou `XLSX` |
 
@@ -154,7 +154,7 @@ Une table créée par le mécanisme n'en a pas. Si une table **existante** a des
 
 ## 5. Cas gérés
 
-**Chargement partiel.** Une ligne en défaut (illisible, mauvais nombre de champs, valeur incompatible avec la colonne) est écartée et le reste du fichier est chargé : le fichier passe en `CHARGE_AVEC_AVERTISSEMENT`, et le `MESSAGE` de `LOG_CHARGEMENT_FICHIER` donne le nombre de lignes écartées et la raison (code, colonne, nombre de lignes, première ligne concernée). Le fichier est refusé si aucune ligne n'est valide, ou au-delà de `options.seuil_lignes_rejetees` s'il est renseigné. Les problèmes de structure (colonne manquante, ordre changé) refusent toujours tout le fichier.
+**Chargement partiel.** Une ligne en défaut (illisible, mauvais nombre de champs, valeur incompatible avec la colonne) est écartée et le reste du fichier est chargé : le fichier passe en `CHARGE_AVEC_AVERTISSEMENT`, et le `MESSAGE` de `LOG_CHARGEMENT_FICHIER` donne le nombre de lignes écartées et la raison (code, colonne, nombre de lignes, première ligne concernée). Le fichier est refusé si aucune ligne n'est valide, ou si la part de lignes écartées dépasse `options.seuil_lignes_rejetees` (5 % des lignes de données lues par défaut). Les problèmes de structure (colonne manquante, ordre changé) refusent toujours tout le fichier.
 
 `LOG_CHARGEMENT_ERREUR` ne contient que des anomalies : niveau `ERREUR` (fichier refusé) ou `AVERTISSEMENT` (fichier chargé, à regarder). Les simples informations (table créée, structure définie) restent dans `LOG_CHARGEMENT_FICHIER`.
 
@@ -187,7 +187,7 @@ Une table créée par le mécanisme n'en a pas. Si une table **existante** a des
 | Texte plus long que la colonne | AVERTISSEMENT, lignes écartées | `LONGUEUR_DEPASSEE` | `CHARGE_AVEC_AVERTISSEMENT` |
 | Valeur vide dans une colonne NOT NULL | AVERTISSEMENT, lignes écartées | `VALEUR_NULLE_INTERDITE` | `CHARGE_AVEC_AVERTISSEMENT` |
 | Toutes les lignes de données écartées | ERREUR | `TOUTES_LIGNES_ECARTEES` | `ERREUR` (la table n'est pas vidée) |
-| Plus de lignes écartées que `seuil_lignes_rejetees` | ERREUR | `TROP_DE_LIGNES_ECARTEES` | `ERREUR` |
+| Part de lignes écartées au-delà de `seuil_lignes_rejetees` (5 % par défaut) | ERREUR | `TROP_DE_LIGNES_ECARTEES` | `ERREUR` |
 | Lignes perdues entre fichier, table temporaire et table finale | ERREUR | `ECART_LIGNES` | `ERREUR` |
 | Table créée par le chargement | | | `CHARGE`, `TABLE_CREEE = TRUE` et « Table creee » dans le `MESSAGE` de `LOG_CHARGEMENT_FICHIER` |
 | Échec de la création de la table | ERREUR | `CREATION_TABLE_ECHEC` | `ERREUR` |
@@ -262,7 +262,7 @@ Aucun stage n'est créé : en haut des deux scripts, `SET STAGE_TEST` reçoit le
 | 05 | `clients_05_type_change.csv` | Valeurs incompatibles avec le type, sur toutes les lignes | `ERREUR`, `TYPE_INCOMPATIBLE` + `TOUTES_LIGNES_ECARTEES` |
 | 06 | `clients_06_vide.csv` | En-tête seul | `ERREUR`, `FICHIER_VIDE` |
 | 07 | `clients_07_valeur_nulle.csv` | Vide dans une colonne NOT NULL sur 1 ligne sur 2 | `CHARGE_AVEC_AVERTISSEMENT`, `VALEUR_NULLE_INTERDITE` (1 ligne chargée) |
-| 08 | `clients_08_lignes_mal_formees.csv` | Nombre de champs incohérent sur 2 lignes sur 3 | `CHARGE_AVEC_AVERTISSEMENT`, `LIGNES_MAL_FORMEES` (1 ligne chargée) |
+| 08 | `clients_08_lignes_mal_formees.csv` | 2 lignes sur 3 écartées (67 %), au-delà du seuil de 50 % de la règle de test | `ERREUR`, `TROP_DE_LIGNES_ECARTEES` |
 | 09 | `clients_09_longueur.csv` | Texte plus long que la colonne, sur toutes les lignes | `ERREUR`, `LONGUEUR_DEPASSEE` + `TOUTES_LIGNES_ECARTEES` |
 | 10 | `clients_10_decimales.csv` | Plus de décimales que la colonne, sur toutes les lignes | `ERREUR`, `DECIMALES_EN_TROP` + `TOUTES_LIGNES_ECARTEES` |
 | 11 | `clients_11_entete_libre_ligne_vide.csv` | En-tête avec accents, espaces, BOM, et lignes vides | `CHARGE_AVEC_AVERTISSEMENT`, `LIGNES_VIDES` |

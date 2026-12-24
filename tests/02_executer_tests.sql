@@ -56,7 +56,8 @@ CREATE TABLE TEST_CHGT_STOCK (
 INSERT INTO ED_UPLOADS.META_CHARGEMENT_FICHIER
     (NOM_STAGE, PATTERN_FICHIER, TABLE_CIBLE, SEPARATEUR, LIGNE_ENTETE, FEUILLE_XLSX, MODE_CHARGEMENT, OPTIONS, COMMENTAIRE)
 SELECT $STAGE_TEST_N, $DOSSIER_TEST || 'clients_.*[.]csv', 'ED_UPLOADS.TEST_CHGT_CLIENT', ';', 1, NULL, 'OVERWRITE',
-       PARSE_JSON('{"separateur_decimal": ",", "format_date": "DD/MM/YYYY"}'), 'TEST clients : table existante'
+       PARSE_JSON('{"separateur_decimal": ",", "format_date": "DD/MM/YYYY", "seuil_lignes_rejetees": 50}'),
+       'TEST clients : table existante, jusqu''a 50 % de lignes ecartees (fichiers de 1 a 3 lignes)'
 UNION ALL
 SELECT $STAGE_TEST_N, $DOSSIER_TEST || 'produits_.*[.]csv', 'ED_UPLOADS.TEST_CHGT_PRODUIT', ',', 1, NULL, 'OVERWRITE',
        PARSE_JSON('{"typage_creation": "INFERE"}'), 'TEST produits : table absente, types deduits'
@@ -120,7 +121,7 @@ WITH ATTENDU (NUM_TEST, FICHIER, CAS, STATUT_ATTENDU, CODE_ATTENDU) AS (
     ('05', 'clients_05_type_change.csv',             'Type incompatible, toutes les lignes',         'ERREUR',                    'TYPE_INCOMPATIBLE'),
     ('06', 'clients_06_vide.csv',                    'Fichier sans donnees',                         'ERREUR',                    'FICHIER_VIDE'),
     ('07', 'clients_07_valeur_nulle.csv',            'NOT NULL vide, 1 ligne ecartee sur 2',         'CHARGE_AVEC_AVERTISSEMENT', 'VALEUR_NULLE_INTERDITE'),
-    ('08', 'clients_08_lignes_mal_formees.csv',      'Champs incoherents, 2 lignes ecartees sur 3',  'CHARGE_AVEC_AVERTISSEMENT', 'LIGNES_MAL_FORMEES'),
+    ('08', 'clients_08_lignes_mal_formees.csv',      '2 lignes ecartees sur 3, au-dela de 50 %',     'ERREUR',                    'TROP_DE_LIGNES_ECARTEES'),
     ('09', 'clients_09_longueur.csv',                'Texte trop long, toutes les lignes',           'ERREUR',                    'LONGUEUR_DEPASSEE'),
     ('10', 'clients_10_decimales.csv',               'Decimales en trop, toutes les lignes',         'ERREUR',                    'DECIMALES_EN_TROP'),
     ('11', 'clients_11_entete_libre_ligne_vide.csv', 'En-tete accents/espaces/BOM + lignes vides',  'CHARGE_AVEC_AVERTISSEMENT', 'LIGNES_VIDES'),

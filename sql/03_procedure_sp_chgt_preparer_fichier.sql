@@ -55,7 +55,7 @@ DECLARE
     v_mode              VARCHAR;
     v_typage            VARCHAR;
     v_accepte_vide      BOOLEAN;
-    v_seuil_rejet       INTEGER;
+    v_seuil_rejet       NUMBER(10,4);   -- % de lignes écartées toléré (défaut 5)
     v_config_ko         VARCHAR;   -- règle mal renseignée : liste des problèmes (NULL = règle correcte)
 
     -- Lecture
@@ -145,7 +145,7 @@ BEGIN
            UPPER(COALESCE(r.MODE_CHARGEMENT, 'OVERWRITE')),
            UPPER(COALESCE(NULLIF(o.OPT:typage_creation::VARCHAR, ''), 'VARCHAR')),
            COALESCE(TRY_TO_BOOLEAN(o.OPT:accepter_fichier_vide::VARCHAR), FALSE),
-           TRY_TO_NUMBER(o.OPT:seuil_lignes_rejetees::VARCHAR),   -- NULL = aucune limite
+           COALESCE(TRY_TO_NUMBER(o.OPT:seuil_lignes_rejetees::VARCHAR, 10, 4), 5),   -- % des lignes de données, défaut 5 %
            -- Problèmes de configuration, séparés par ' ; ' (NULL si aucun)
            NULLIF(ARRAY_TO_STRING(ARRAY_CONSTRUCT_COMPACT(
                IFF(r.OPTIONS IS NOT NULL AND NOT IS_OBJECT(r.OPTIONS), 'OPTIONS doit etre un objet JSON {...}', NULL),
@@ -167,8 +167,9 @@ BEGIN
                    'options.supprimer_espaces doit etre true ou false', NULL),
                IFF(o.OPT:accepter_fichier_vide IS NOT NULL AND TRY_TO_BOOLEAN(o.OPT:accepter_fichier_vide::VARCHAR) IS NULL,
                    'options.accepter_fichier_vide doit etre true ou false', NULL),
-               IFF(o.OPT:seuil_lignes_rejetees IS NOT NULL AND TRY_TO_NUMBER(o.OPT:seuil_lignes_rejetees::VARCHAR) IS NULL,
-                   'options.seuil_lignes_rejetees doit etre un nombre', NULL),
+               IFF(o.OPT:seuil_lignes_rejetees IS NOT NULL
+                   AND COALESCE(TRY_TO_NUMBER(o.OPT:seuil_lignes_rejetees::VARCHAR, 10, 4) NOT BETWEEN 0 AND 100, TRUE),
+                   'options.seuil_lignes_rejetees doit etre un pourcentage entre 0 et 100', NULL),
                IFF(o.OPT:lignes_a_ignorer IS NOT NULL AND TRY_TO_NUMBER(o.OPT:lignes_a_ignorer::VARCHAR) IS NULL,
                    'options.lignes_a_ignorer doit etre un nombre', NULL),
                IFF(o.OPT:lignes_a_ignorer IS NOT NULL AND COALESCE(r.LIGNE_ENTETE, 1) > 0,
@@ -767,17 +768,20 @@ BEGIN
             v_nb_invalides := COALESCE(v_n, 0) - v_nb_mal_formees;
         END IF;
 
-        -- Aucune ligne valide, ou plus de lignes écartées que le seuil fixé : fichier refusé
+        -- Aucune ligne valide, ou part de lignes écartées au-delà du seuil (% des lignes de données lues,
+        -- illisibles comprises, hors en-tête et lignes vides) : fichier refusé
         v_nb_ecartees := COALESCE(v_lignes_rejetees, 0) + v_nb_mal_formees + v_nb_invalides;
         IF (v_nb_donnees > 0 AND v_nb_donnees - v_nb_mal_formees - v_nb_invalides <= 0) THEN
             INSERT INTO ED_UPLOADS.TMP_CHGT_ANOMALIES (NIVEAU, CODE_ANOMALIE, NB_LIGNES, MESSAGE)
             SELECT 'ERREUR', 'TOUTES_LIGNES_ECARTEES', :v_nb_ecartees,
                    'Aucune ligne valide : toutes les lignes sont ecartees, fichier refuse pour ne pas vider la table';
-        ELSEIF (v_seuil_rejet IS NOT NULL AND v_nb_ecartees > v_seuil_rejet) THEN
+        ELSEIF (v_nb_ecartees * 100 > v_seuil_rejet * (v_nb_donnees + COALESCE(v_lignes_rejetees, 0))) THEN
             INSERT INTO ED_UPLOADS.TMP_CHGT_ANOMALIES (NIVEAU, CODE_ANOMALIE, NB_LIGNES, MESSAGE)
             SELECT 'ERREUR', 'TROP_DE_LIGNES_ECARTEES', :v_nb_ecartees,
-                   :v_nb_ecartees || ' ligne(s) ecartee(s), au-dela du seuil tolere (options.seuil_lignes_rejetees = '
-                   || :v_seuil_rejet || ') : fichier refuse';
+                   :v_nb_ecartees || ' ligne(s) ecartee(s) sur ' || (:v_nb_donnees + COALESCE(:v_lignes_rejetees, 0))
+                   || ' (' || ROUND(:v_nb_ecartees * 100 / (:v_nb_donnees + COALESCE(:v_lignes_rejetees, 0)), 2)
+                   || ' %), au-dela du seuil tolere de ' || :v_seuil_rejet::FLOAT
+                   || ' % (options.seuil_lignes_rejetees) : fichier refuse';
         END IF;
 
         SELECT COUNT_IF(NIVEAU = 'ERREUR') INTO :v_n FROM ED_UPLOADS.TMP_CHGT_ANOMALIES;

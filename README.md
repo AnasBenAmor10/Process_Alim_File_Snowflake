@@ -14,7 +14,7 @@ Tous les objets sont créés dans le schéma `ED_UPLOADS` de `BD_LEGACY_SDD_C3`.
 | Colonne de la table absente du fichier | **erreur**, rien n'est chargé |
 | Colonne en plus dans le fichier | chargé, **avertissement** (colonne ignorée) |
 | Ordre des colonnes changé | **erreur** (structure changée) |
-| Lignes en défaut (illisibles, mal formées, type incompatible, texte trop long, décimales en trop, vide dans une colonne NOT NULL) | lignes **écartées**, le reste est chargé, **avertissement** (`CHARGE_AVEC_AVERTISSEMENT`, nombre de lignes et raison dans le `MESSAGE`) ; erreur si aucune ligne valide ou au-delà de `seuil_lignes_rejetees` |
+| Lignes en défaut (illisibles, mal formées, type incompatible, texte trop long, décimales en trop, vide dans une colonne NOT NULL) | lignes **écartées**, le reste est chargé, **avertissement** (`CHARGE_AVEC_AVERTISSEMENT`, nombre de lignes et raison dans le `MESSAGE`) ; erreur si aucune ligne valide ou si plus de 5 % des lignes sont écartées (`seuil_lignes_rejetees`, réglable) |
 | Table cible absente | créée à partir du fichier (colonnes VARCHAR ou types déduits) |
 | Table cible existante | son format est gardé et contrôlé |
 | Fichier vide | erreur (réglable) |

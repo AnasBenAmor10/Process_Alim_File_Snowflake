@@ -86,7 +86,7 @@ SELECT ID_REGLE, NOM_STAGE, PATTERN_FICHIER, TABLE_CIBLE, SEPARATEUR, LIGNE_ENTE
                    'supprimer_espaces',     IFF(v.SUPPRIMER_ESPACES = FALSE, FALSE, NULL),
                    'lignes_a_ignorer',      IFF(v.AVEC_ENTETE = FALSE AND v.NB_LIGNES_A_IGNORER > 0, v.NB_LIGNES_A_IGNORER, NULL),
                    'accepter_fichier_vide', IFF(v.ACCEPTER_FICHIER_VIDE = TRUE, TRUE, NULL),
-                   'seuil_lignes_rejetees', NULLIF(COALESCE(v.SEUIL_LIGNES_REJETEES, 0), 0),
+                   -- seuil V2 = nombre de lignes ; V3 = pourcentage (défaut 5 %) : non repris
                    'typage_creation',       NULLIF(UPPER(COALESCE(v.TYPAGE_CREATION, 'VARCHAR')), 'VARCHAR')
                )                                                                             AS OPT,
                COALESCE(v.ACTIF, TRUE)                                                       AS ACTIF,
