@@ -7,6 +7,8 @@
 - La base n'est écrite que dans les `USE DATABASE` / `USE SCHEMA` en tête de chaque script ; les `CREATE` portent le nom seul ; le code des procédures préfixe par le schéma seul (`ED_UPLOADS.xxx`). La session qui appelle (Airflow) doit donc avoir `BD_LEGACY_SDD_C3` comme base courante ; une `TABLE_CIBLE` sans base est complétée avec la base courante.
 - `sql/00_reprise_depuis_bspoc.sql` (remplace `sql/00_migration_v2_vers_v3.sql`) : recrée la table de règles dans `ED_UPLOADS` et y recopie les règles de `BSPOC` (V2 convertie ou V3 copiée, mêmes `ID_REGLE`, schéma des tables cibles gardé en clair), clone l'historique `LOG_CHARGEMENT_FICHIER`. Rien n'est supprimé dans `BSPOC`.
 
+- `sql/ED_UPLOADS_SCRIPT_COMPLET.sql` : `sql/01` à `sql/04` réunis en un seul script (Run All), exemples de `sql/05` en commentaire ; `sql/00` et `sql/06` n'y sont pas (reprises à lancer une seule fois).
+
 **Vue V_CHARGEMENT_EXECUTION fiabilisée**
 - Erreur imprévue dans `SP_CHARGER_FICHIERS` : les fichiers de l'appel encore `EN_COURS` ou `VALIDE` passent en `ERREUR` avec le message de l'erreur (l'appel ne reste plus « en cours » pour toujours).
 - Un fichier `VALIDE` compte comme `EN_COURS` dans la vue.
