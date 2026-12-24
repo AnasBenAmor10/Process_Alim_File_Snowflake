@@ -24,6 +24,7 @@
 - Règle contrôlée avant lecture du fichier : clé `OPTIONS` inconnue (faute de frappe), valeur illisible, séparateur de plus d'un caractère, mode inconnu, nom de table mal formé (y compris plus de 3 parties) => `CONFIG_INVALIDE` avec la liste des problèmes, au lieu d'un réglage ignoré en silence.
 - Nouveau cas de test 20 (clé `OPTIONS` mal orthographiée).
 - `LISTAGG` sur zéro ligne renvoie `''` et non `NULL` dans Snowflake : les listes construites ainsi sont passées par `NULLIF(..., '')` avant d'être testées (faux `CONFIG_INVALIDE` sur une règle sans `OPTIONS`, colonnes sans nom, contrôles de données, déduction des types, table sans colonne technique).
+- Table absente : créée avec **seulement les colonnes du fichier**, sans `NOM_FICHIER`, `NUM_LIGNE_FICHIER`, `ID_EXECUTION`, `DT_INSERT` (une table existante qui a ces colonnes continue d'être remplie).
 - Listes construites par des boucles `FOR` dans la procédure au lieu de `FLATTEN(ARRAY_GENERATE_RANGE(1, :n))` / `SPLIT_TO_TABLE(:variable)`, qui ont rendu une liste vide sur Snowflake (`CREATE ... TMP_CHGT_BRUT (..., BOOLEAN, )`) : colonnes `C1..Ck` de lecture brute, colonnes `COL_001..` d'un fichier sans en-tête, valeurs lues comme NULL.
 
 **Lisibilité**

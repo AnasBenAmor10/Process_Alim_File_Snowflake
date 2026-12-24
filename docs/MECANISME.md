@@ -133,7 +133,7 @@ Un fichier doit correspondre à **une seule** règle active (stage et pattern). 
 4. Lit l'en-tête à la ligne `LIGNE_ENTETE` (ou, sans en-tête, nomme les colonnes `COL_001...` selon le nombre de champs le plus fréquent).
 5. Compare les colonnes du fichier à celles de la table (par nom si en-tête, par position sinon).
 6. Contrôle toutes les valeurs en un seul passage : conversion de type, longueur, décimales, NULL interdits.
-7. Si tout est bon, insère les lignes converties dans `TMP_CHGT_CIBLE` avec les colonnes techniques et vérifie que toutes les lignes de données sont arrivées.
+7. Si tout est bon, insère les lignes converties dans `TMP_CHGT_CIBLE` (avec les colonnes techniques si la table existante en a) et vérifie que toutes les lignes de données sont arrivées.
 8. Écrit les anomalies et la ligne `LOG_CHARGEMENT_FICHIER` (`VALIDE` ou `ERREUR`).
 
 ### 4.3 Table absente
@@ -142,13 +142,13 @@ Table absente : la structure est celle du fichier :
 
 - noms de colonnes : en-tête normalisé (`Date de naissance` → `DATE_DE_NAISSANCE`), ou `COL_001...` sans en-tête ;
 - types : `VARCHAR` partout, ou avec `options.typage_creation = 'INFERE'` le plus petit type qui accepte **toutes** les valeurs : `NUMBER(38,0)`, `NUMBER(38,s)`, `DATE`, `TIMESTAMP_NTZ`, `BOOLEAN`, sinon `VARCHAR` ;
-- colonnes techniques ajoutées : `NOM_FICHIER`, `NUM_LIGNE_FICHIER`, `ID_EXECUTION`, `DT_INSERT`.
+- **seulement les colonnes du fichier** : aucune colonne technique n'est ajoutée.
 
 La table n'est créée qu'au moment de l'écriture finale, après les contrôles. Si l'écriture échoue, elle est supprimée.
 
 ### 4.4 Colonnes techniques
 
-Si la table finale a des colonnes `NOM_FICHIER`, `NUM_LIGNE_FICHIER`, `ID_EXECUTION` ou `DT_INSERT`, elles sont remplies automatiquement et ne sont pas attendues dans le fichier. `NOM_FICHIER` contient le nom du fichier sans chemin, comme en version 1.
+Une table créée par le mécanisme n'en a pas. Si une table **existante** a des colonnes `NOM_FICHIER`, `NUM_LIGNE_FICHIER`, `ID_EXECUTION` ou `DT_INSERT`, elles sont remplies automatiquement et ne sont pas attendues dans le fichier. `NOM_FICHIER` contient le nom du fichier sans chemin, comme en version 1. Ces quatre noms sont réservés : une colonne du fichier qui porte l'un d'eux n'est pas reprise dans une table créée. Le suivi des fichiers déjà chargés (`DEJA_CHARGE`) passe par `LOG_CHARGEMENT_FICHIER`, pas par ces colonnes.
 
 ## 5. Cas gérés
 

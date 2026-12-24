@@ -557,15 +557,8 @@ BEGIN
                 RAISE e_bloquant;
             END IF;
 
-            -- Colonnes techniques des tables créées par le mécanisme
-            INSERT INTO ED_UPLOADS.TMP_CHGT_COLONNES_CIBLE
-                (POSITION, NOM_COLONNE, NOM_NORMALISE, TYPE_BASE, TYPE_SQL, LONGUEUR_MAX, NUM_PRECISION, NUM_SCALE,
-                 NULLABLE, OBLIGATOIRE, TECHNIQUE, ALIMENTEE)
-            SELECT :v_max_pos + v.ORDRE, v.NOM, v.NOM, v.TYPE_BASE, v.TYPE_SQL, NULL, NULL, NULL, TRUE, FALSE, TRUE, TRUE
-              FROM (VALUES (1, 'NOM_FICHIER', 'TEXT', 'VARCHAR(1000)'),
-                           (2, 'NUM_LIGNE_FICHIER', 'NUMBER', 'NUMBER(38,0)'),
-                           (3, 'ID_EXECUTION', 'TEXT', 'VARCHAR(36)'),
-                           (4, 'DT_INSERT', 'TIMESTAMP_NTZ', 'TIMESTAMP_NTZ(9)')) AS v (ORDRE, NOM, TYPE_BASE, TYPE_SQL);
+            -- Table créée : seulement les colonnes du fichier, pas de colonnes techniques
+            -- (NOM_FICHIER, NUM_LIGNE_FICHIER, ID_EXECUTION, DT_INSERT restent remplies si une table existante les a)
 
             SELECT LISTAGG('"' || REPLACE(NOM_COLONNE, '"', '""') || '" ' || TYPE_SQL, ', ') WITHIN GROUP (ORDER BY POSITION)
               INTO :v_def
