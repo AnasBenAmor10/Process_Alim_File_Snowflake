@@ -48,7 +48,8 @@ CREATE TABLE IF NOT EXISTS META_CHARGEMENT_FICHIER (
 --   supprimer_espaces     true       espaces autour des valeurs
 --   lignes_a_ignorer      0          fichier SANS en-tête (LIGNE_ENTETE = 0) : lignes de titre à sauter
 --   accepter_fichier_vide false      false : fichier sans donnée = erreur (évite de vider la table)
---   seuil_lignes_rejetees 0          lignes illisibles tolérées (avertissement) ; au-delà = erreur
+--   seuil_lignes_rejetees 5          % maximum de lignes écartées (illisibles, mal formées, valeurs en défaut),
+--                                    sur les lignes de données lues ; au-delà = fichier refusé
 --   typage_creation       'VARCHAR'  table créée : 'VARCHAR' partout | 'INFERE' (types déduits des données)
 --   format                'AUTO'     'AUTO' (selon l'extension) | 'CSV' | 'XLSX'
 --

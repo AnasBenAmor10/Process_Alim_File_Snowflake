@@ -134,8 +134,8 @@ Un fichier doit correspondre à **une seule** règle active (stage et pattern). 
 3. `COPY` du fichier **sans en-tête ignoré** dans une table brute `TMP_CHGT_BRUT` (numéro de ligne, nombre de champs, ligne vide, `C1..Cn` en texte). La largeur s'adapte au fichier jusqu'à 3 200 colonnes.
 4. Lit l'en-tête à la ligne `LIGNE_ENTETE` (ou, sans en-tête, nomme les colonnes `COL_001...` selon le nombre de champs le plus fréquent).
 5. Compare les colonnes du fichier à celles de la table (par nom si en-tête, par position sinon).
-6. Contrôle toutes les valeurs en un seul passage : conversion de type, longueur, décimales, NULL interdits.
-7. Si tout est bon, insère les lignes converties dans `TMP_CHGT_CIBLE` (avec les colonnes techniques si la table existante en a) et vérifie que toutes les lignes de données sont arrivées.
+6. Contrôle toutes les valeurs en un seul passage : conversion de type, longueur, décimales, NULL interdits. Les lignes en défaut (et les lignes mal formées ou illisibles) sont écartées en avertissement ; le fichier est refusé si aucune ligne n'est valide ou si la part écartée dépasse `seuil_lignes_rejetees` (5 % par défaut).
+7. Insère les lignes retenues, converties, dans `TMP_CHGT_CIBLE` (avec les colonnes techniques si la table existante en a) et vérifie que toutes les lignes retenues sont arrivées.
 8. Écrit les anomalies et la ligne `LOG_CHARGEMENT_FICHIER` (`VALIDE` ou `ERREUR`).
 
 ### 4.3 Table absente
