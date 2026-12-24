@@ -29,7 +29,7 @@ Le tableau complet des contrôles et des codes d'anomalie est dans [`docs/MECANI
 | Fichier | Rôle |
 | --- | --- |
 | [`docs/MECANISME.md`](docs/MECANISME.md) | Architecture, déroulé, contrôles, statuts, codes d'anomalie, droits, points à valider |
-| [`sql/ED_UPLOADS_SCRIPT_COMPLET.sql`](sql/ED_UPLOADS_SCRIPT_COMPLET.sql) | `sql/01` à `sql/04` réunis dans un seul fichier, dans l'ordre de déploiement (un Run All installe tout) ; `sql/05` en commentaire à la fin. À regénérer si l'un des fichiers 01 à 04 change |
+| [`livrable/`](livrable/) | Le livrable à remettre : `ED_UPLOADS_SCRIPT_COMPLET.sql` (`sql/01` à `sql/04` dans un seul fichier, un Run All installe tout, `sql/05` en commentaire ; à regénérer si 01 à 04 changent), `GUIDE_RAPIDE.md` (installer, ajouter un fichier, lancer, lire les logs), `ARCHITECTURE.md` (schéma du flux et des objets) |
 | [`sql/01_tables.sql`](sql/01_tables.sql) | 3 tables : `META_CHARGEMENT_FICHIER` (règles), `LOG_CHARGEMENT_FICHIER`, `LOG_CHARGEMENT_ERREUR` ; la vue `V_CHARGEMENT_EXECUTION` (synthèse par appel) ; fonctions utilitaires (aucun stage créé) |
 | [`sql/02_procedure_sp_chgt_convertir_xlsx_en_csv.sql`](sql/02_procedure_sp_chgt_convertir_xlsx_en_csv.sql) | `SP_CHGT_CONVERTIR_XLSX_EN_CSV` (Python, openpyxl) |
 | [`sql/03_procedure_sp_chgt_preparer_fichier.sql`](sql/03_procedure_sp_chgt_preparer_fichier.sql) | `SP_CHGT_PREPARER_FICHIER` : lecture, contrôles, chargement en table temporaire |
@@ -67,7 +67,7 @@ Au besoin : `SEPARATEUR`, `LIGNE_ENTETE` (`0` = pas d'en-tête), `MODE_CHARGEMEN
 
 ## Mise en place
 
-1. Exécuter dans l'ordre `sql/01` à `sql/04`, ou en une fois `sql/ED_UPLOADS_SCRIPT_COMPLET.sql` (même contenu ; les tables existantes et leurs logs ne sont pas écrasés) (le rôle doit pouvoir créer une procédure Python avec le package `openpyxl`). Aucun stage n'est créé : les règles pointent vers tes stages existants. Pour les XLSX, le rôle doit pouvoir écrire sur le stage source (voir la documentation).
+1. Exécuter dans l'ordre `sql/01` à `sql/04`, ou en une fois `livrable/ED_UPLOADS_SCRIPT_COMPLET.sql` (même contenu ; les tables existantes et leurs logs ne sont pas écrasés) (le rôle doit pouvoir créer une procédure Python avec le package `openpyxl`). Aucun stage n'est créé : les règles pointent vers tes stages existants. Pour les XLSX, le rôle doit pouvoir écrire sur le stage source (voir la documentation).
 2. Version 1 déjà en place : exécuter `sql/06_migration_v1.sql`, puis relire les règles reprises. Version précédente déjà en place dans `BSPOC` : exécuter `sql/00_reprise_depuis_bspoc.sql` **avant** l'étape 1, puis faire appeler `ED_UPLOADS.SP_CHARGER_FICHIERS` par Airflow.
 3. Lancer le jeu de test : renseigner ton stage existant dans `SET STAGE_TEST` en haut de `tests/01_deposer_fichiers.sql` et de `tests/02_executer_tests.sql`, puis les exécuter dans cet ordre ; la colonne `RESULTAT` doit valoir `OK` sur tous les cas. Les tests n'utilisent que le sous-dossier `tests_chargement/` du stage.
 4. Déclarer les règles réelles (voir `sql/05`), faire une simulation (`P_DRY_RUN = TRUE`), puis un vrai chargement.

@@ -43,7 +43,7 @@ Principes :
 
 Tous les objets sont dans le schéma `ED_UPLOADS` de `BD_LEGACY_SDD_C3`.
 
-Déploiement : `sql/01` à `sql/04` dans l'ordre, ou `sql/ED_UPLOADS_SCRIPT_COMPLET.sql`, qui réunit les quatre en un seul script (même contenu).
+Déploiement : `sql/01` à `sql/04` dans l'ordre, ou `livrable/ED_UPLOADS_SCRIPT_COMPLET.sql`, qui réunit les quatre en un seul script (même contenu).
 
 **Noms des objets.** Chaque script commence par `USE DATABASE BD_LEGACY_SDD_C3; USE SCHEMA ED_UPLOADS;` : c'est le seul endroit où la base apparaît. Les `CREATE` portent le nom seul (`CREATE TABLE IF NOT EXISTS META_CHARGEMENT_FICHIER`). Dans le code des procédures, les objets sont préfixés par le schéma seul (`ED_UPLOADS.META_CHARGEMENT_FICHIER`). Les procédures tournent avec les droits de l'appelant : **la session qui les appelle doit avoir `BD_LEGACY_SDD_C3` comme base courante** (connexion Airflow avec `database = BD_LEGACY_SDD_C3`, ou `USE DATABASE` avant l'appel). Une `TABLE_CIBLE` sans base est complétée avec cette base courante.
 
