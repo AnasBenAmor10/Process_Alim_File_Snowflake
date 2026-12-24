@@ -383,7 +383,8 @@ BEGIN
                         UPDATE ED_UPLOADS.LOG_CHARGEMENT_FICHIER
                            SET STATUT = 'A_CHARGER', NB_LIGNES_TABLE_FINALE = 0,
                                MESSAGE = 'Simulation : fichier valide, ' || NB_LIGNES_TABLE_TEMPORAIRE || ' ligne(s) seraient chargees'
-                                         || IFF(:v_table_existe, '', ' (table creee au chargement reel)'),
+                                         || IFF(:v_table_existe, '', ' (table creee au chargement reel)')
+                                         || IFF(MESSAGE IS NOT NULL, '. ' || MESSAGE, ''),
                                DT_FIN = :v_maintenant
                          WHERE ID_EXECUTION = :v_run AND TABLE_CIBLE = :v_table_complete AND STATUT = 'VALIDE';
 
@@ -446,9 +447,10 @@ BEGIN
                                    MESSAGE = NB_LIGNES_TABLE_TEMPORAIRE || ' ligne(s) chargee(s) sur ' || NB_LIGNES_FICHIER
                                              || ' presente(s) dans le fichier'
                                              || IFF(NB_LIGNES_FICHIER <> NB_LIGNES_TABLE_TEMPORAIRE,
-                                                    ' (ecart : lignes vides ou rejetees, voir LOG_CHARGEMENT_ERREUR)', '')
+                                                    ' (ecart : lignes vides ou ecartees, voir LOG_CHARGEMENT_ERREUR)', '')
                                              || IFF(:v_mode = 'OVERWRITE', '. Table remplacee (INSERT OVERWRITE)', '. Lignes ajoutees (INSERT)')
-                                             || IFF(:v_table_creee, '. Table creee a partir du fichier', ''),
+                                             || IFF(:v_table_creee, '. Table creee a partir du fichier', '')
+                                             || IFF(MESSAGE IS NOT NULL, '. ' || MESSAGE, ''),   -- raison des lignes ecartees
                                    DT_FIN = :v_maintenant
                              WHERE ID_EXECUTION = :v_run AND TABLE_CIBLE = :v_table_complete AND STATUT = 'VALIDE';
 

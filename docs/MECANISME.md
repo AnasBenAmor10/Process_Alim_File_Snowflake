@@ -99,7 +99,7 @@ VALUES ('BD_LEGACY_SDD_C3.BSPOC.STG_CLIENT', 'clients_[0-9]{8}[.]csv', 'ED_UPLOA
 | `supprimer_espaces` | `true` | Retire les espaces autour des valeurs |
 | `lignes_a_ignorer` | `0` | Fichier **sans** en-tête (`LIGNE_ENTETE = 0`) précédé de lignes de titre |
 | `accepter_fichier_vide` | `false` | Fichier sans ligne de données = succès (`true`) ou erreur (`false`) |
-| `seuil_lignes_rejetees` | `0` | Lignes illisibles tolérées par `COPY` (avertissement) ; au-delà, erreur |
+| `seuil_lignes_rejetees` | aucune limite | Nombre maximum de lignes écartées (illisibles, mal formées, valeurs en défaut) ; au-delà, le fichier est refusé (`TROP_DE_LIGNES_ECARTEES`) |
 | `typage_creation` | `VARCHAR` | Table créée : tout en `VARCHAR`, ou `INFERE` (types déduits des valeurs) |
 | `format` | `AUTO` | `AUTO` (selon l'extension), `CSV` ou `XLSX` |
 
@@ -154,6 +154,8 @@ Une table créée par le mécanisme n'en a pas. Si une table **existante** a des
 
 ## 5. Cas gérés
 
+**Chargement partiel.** Une ligne en défaut (illisible, mauvais nombre de champs, valeur incompatible avec la colonne) est écartée et le reste du fichier est chargé : le fichier passe en `CHARGE_AVEC_AVERTISSEMENT`, et le `MESSAGE` de `LOG_CHARGEMENT_FICHIER` donne le nombre de lignes écartées et la raison (code, colonne, nombre de lignes, première ligne concernée). Le fichier est refusé si aucune ligne n'est valide, ou au-delà de `options.seuil_lignes_rejetees` s'il est renseigné. Les problèmes de structure (colonne manquante, ordre changé) refusent toujours tout le fichier.
+
 `LOG_CHARGEMENT_ERREUR` ne contient que des anomalies : niveau `ERREUR` (fichier refusé) ou `AVERTISSEMENT` (fichier chargé, à regarder). Les simples informations (table créée, structure définie) restent dans `LOG_CHARGEMENT_FICHIER`.
 
 | Cas | Niveau | Code anomalie | Statut fichier |
@@ -167,23 +169,25 @@ Une table créée par le mécanisme n'en a pas. Si une table **existante** a des
 | Extension `.xls` | ERREUR | `FORMAT_NON_SUPPORTE` | `ERREUR` |
 | Conversion XLSX impossible (feuille absente, fichier abîmé) | ERREUR | `CONVERSION_XLSX` | `ERREUR` |
 | Fichier illisible (encodage, fichier absent du stage) | ERREUR | `LECTURE_FICHIER` | `ERREUR` |
-| Lignes rejetées par `COPY` | AVERTISSEMENT jusqu'au seuil, ERREUR au-delà | `LIGNES_REJETEES` | `CHARGE_AVEC_AVERTISSEMENT` ou `ERREUR` |
+| Lignes illisibles par `COPY` | AVERTISSEMENT, lignes écartées | `LIGNES_REJETEES` | `CHARGE_AVEC_AVERTISSEMENT` |
 | Plus de 3 200 colonnes | ERREUR | `TROP_DE_COLONNES` | `ERREUR` |
 | En-tête attendu mais fichier trop court | ERREUR | `ENTETE_ABSENTE` | `ERREUR` |
 | Aucune ligne de données | ERREUR (AVERTISSEMENT si accepté) | `FICHIER_VIDE` | `ERREUR` ou `CHARGE` |
 | Lignes entièrement vides | AVERTISSEMENT | `LIGNES_VIDES` | lignes ignorées |
 | Deux colonnes de même nom dans l'en-tête | ERREUR | `ENTETE_DOUBLON` | `ERREUR` |
 | Colonne d'en-tête sans nom | ERREUR | `COLONNE_SANS_NOM` | `ERREUR` |
-| Lignes avec un nombre de champs différent de l'en-tête | ERREUR | `LIGNES_MAL_FORMEES` | `ERREUR` |
+| Lignes avec un nombre de champs différent de l'en-tête | AVERTISSEMENT, lignes écartées | `LIGNES_MAL_FORMEES` | `CHARGE_AVEC_AVERTISSEMENT` |
 | Colonne de la table absente du fichier | ERREUR | `COLONNE_MANQUANTE` | `ERREUR` |
 | Colonne absente mais avec valeur par défaut ou auto-incrément | | | non bloquant, rien dans le log des anomalies |
 | Colonne en plus dans le fichier | AVERTISSEMENT | `COLONNE_EN_PLUS` | chargé, colonne ignorée |
 | Colonnes dans un autre ordre | ERREUR | `ORDRE_COLONNES_CHANGE` | `ERREUR` |
 | Aucune colonne commune | ERREUR | `AUCUNE_COLONNE_COMMUNE` | `ERREUR` |
-| Valeur non convertible dans le type de la colonne | ERREUR | `TYPE_INCOMPATIBLE` | `ERREUR` |
-| Nombre avec plus de décimales que la colonne | ERREUR | `DECIMALES_EN_TROP` | `ERREUR` |
-| Texte plus long que la colonne | ERREUR | `LONGUEUR_DEPASSEE` | `ERREUR` |
-| Valeur vide dans une colonne NOT NULL | ERREUR | `VALEUR_NULLE_INTERDITE` | `ERREUR` |
+| Valeur non convertible dans le type de la colonne | AVERTISSEMENT, lignes écartées | `TYPE_INCOMPATIBLE` | `CHARGE_AVEC_AVERTISSEMENT` |
+| Nombre avec plus de décimales que la colonne | AVERTISSEMENT, lignes écartées | `DECIMALES_EN_TROP` | `CHARGE_AVEC_AVERTISSEMENT` |
+| Texte plus long que la colonne | AVERTISSEMENT, lignes écartées | `LONGUEUR_DEPASSEE` | `CHARGE_AVEC_AVERTISSEMENT` |
+| Valeur vide dans une colonne NOT NULL | AVERTISSEMENT, lignes écartées | `VALEUR_NULLE_INTERDITE` | `CHARGE_AVEC_AVERTISSEMENT` |
+| Toutes les lignes de données écartées | ERREUR | `TOUTES_LIGNES_ECARTEES` | `ERREUR` (la table n'est pas vidée) |
+| Plus de lignes écartées que `seuil_lignes_rejetees` | ERREUR | `TROP_DE_LIGNES_ECARTEES` | `ERREUR` |
 | Lignes perdues entre fichier, table temporaire et table finale | ERREUR | `ECART_LIGNES` | `ERREUR` |
 | Table créée par le chargement | | | `CHARGE`, `TABLE_CREEE = TRUE` et « Table creee » dans le `MESSAGE` de `LOG_CHARGEMENT_FICHIER` |
 | Échec de la création de la table | ERREUR | `CREATION_TABLE_ECHEC` | `ERREUR` |
@@ -255,12 +259,12 @@ Aucun stage n'est créé : en haut des deux scripts, `SET STAGE_TEST` reçoit le
 | 02 | `clients_02_colonne_manquante.csv` | Colonne de la table absente du fichier | `ERREUR`, `COLONNE_MANQUANTE` |
 | 03 | `clients_03_colonne_en_plus.csv` | Colonne en plus | `CHARGE_AVEC_AVERTISSEMENT`, `COLONNE_EN_PLUS` |
 | 04 | `clients_04_ordre_change.csv` | Colonnes dans un autre ordre | `ERREUR`, `ORDRE_COLONNES_CHANGE` |
-| 05 | `clients_05_type_change.csv` | Valeurs incompatibles avec le type | `ERREUR`, `TYPE_INCOMPATIBLE` |
+| 05 | `clients_05_type_change.csv` | Valeurs incompatibles avec le type, sur toutes les lignes | `ERREUR`, `TYPE_INCOMPATIBLE` + `TOUTES_LIGNES_ECARTEES` |
 | 06 | `clients_06_vide.csv` | En-tête seul | `ERREUR`, `FICHIER_VIDE` |
-| 07 | `clients_07_valeur_nulle.csv` | Vide dans une colonne NOT NULL | `ERREUR`, `VALEUR_NULLE_INTERDITE` |
-| 08 | `clients_08_lignes_mal_formees.csv` | Nombre de champs incohérent | `ERREUR`, `LIGNES_MAL_FORMEES` |
-| 09 | `clients_09_longueur.csv` | Texte plus long que la colonne | `ERREUR`, `LONGUEUR_DEPASSEE` |
-| 10 | `clients_10_decimales.csv` | Plus de décimales que la colonne | `ERREUR`, `DECIMALES_EN_TROP` |
+| 07 | `clients_07_valeur_nulle.csv` | Vide dans une colonne NOT NULL sur 1 ligne sur 2 | `CHARGE_AVEC_AVERTISSEMENT`, `VALEUR_NULLE_INTERDITE` (1 ligne chargée) |
+| 08 | `clients_08_lignes_mal_formees.csv` | Nombre de champs incohérent sur 2 lignes sur 3 | `CHARGE_AVEC_AVERTISSEMENT`, `LIGNES_MAL_FORMEES` (1 ligne chargée) |
+| 09 | `clients_09_longueur.csv` | Texte plus long que la colonne, sur toutes les lignes | `ERREUR`, `LONGUEUR_DEPASSEE` + `TOUTES_LIGNES_ECARTEES` |
+| 10 | `clients_10_decimales.csv` | Plus de décimales que la colonne, sur toutes les lignes | `ERREUR`, `DECIMALES_EN_TROP` + `TOUTES_LIGNES_ECARTEES` |
 | 11 | `clients_11_entete_libre_ligne_vide.csv` | En-tête avec accents, espaces, BOM, et lignes vides | `CHARGE_AVEC_AVERTISSEMENT`, `LIGNES_VIDES` |
 | 12 | `clients_12a_ok.csv` + `clients_12b_ko.csv` | Même table, un fichier bon et un mauvais | `ANNULE` + `ERREUR` |
 | 13 | `produits_13_table_absente.csv` | Table absente, types déduits | `CHARGE`, `TABLE_CREEE` |

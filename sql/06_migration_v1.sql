@@ -16,7 +16,8 @@ USE SCHEMA ED_UPLOADS;
 --      (après normalisation : majuscules, sans accents, caractères spéciaux remplacés par _).
 --      Sinon, passer la règle en LIGNE_ENTETE = 0 avec OPTIONS {"lignes_a_ignorer": n}
 --      (contrôle par position, comme en V1).
---    ON_ERROR n'existe plus : un fichier avec une ligne illisible est en erreur, sauf options.seuil_lignes_rejetees.
+--    ON_ERROR n'existe plus : une ligne illisible ou en défaut est écartée (avertissement), le reste est chargé ;
+--    options.seuil_lignes_rejetees fixe un maximum de lignes écartées.
 --    NULL_IF = TRUE (V1 : '' lu comme NULL) : c'est le comportement par défaut.
 --    Table absente : elle est désormais créée à partir du fichier (en V1 elle devait exister).
 INSERT INTO ED_UPLOADS.META_CHARGEMENT_FICHIER

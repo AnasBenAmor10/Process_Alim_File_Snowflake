@@ -13,10 +13,11 @@ Tous les objets sont créés dans le schéma `ED_UPLOADS` de `BD_LEGACY_SDD_C3`.
 | Lignes de titre avant l'en-tête, en-tête présent ou non | `LIGNE_ENTETE` dans la table de règles (`0` = pas d'en-tête) |
 | Colonne de la table absente du fichier | **erreur**, rien n'est chargé |
 | Colonne en plus dans le fichier | chargé, **avertissement** (colonne ignorée) |
-| Ordre des colonnes changé, type incompatible, texte trop long, décimales en trop, vide dans une colonne NOT NULL | **erreur** (structure changée) |
+| Ordre des colonnes changé | **erreur** (structure changée) |
+| Lignes en défaut (illisibles, mal formées, type incompatible, texte trop long, décimales en trop, vide dans une colonne NOT NULL) | lignes **écartées**, le reste est chargé, **avertissement** (`CHARGE_AVEC_AVERTISSEMENT`, nombre de lignes et raison dans le `MESSAGE`) ; erreur si aucune ligne valide ou au-delà de `seuil_lignes_rejetees` |
 | Table cible absente | créée à partir du fichier (colonnes VARCHAR ou types déduits) |
 | Table cible existante | son format est gardé et contrôlé |
-| Fichier vide, lignes mal formées, lignes illisibles | erreur (seuils réglables) |
+| Fichier vide | erreur (réglable) |
 | Erreur sur un fichier | table finale **inchangée** ; les autres fichiers de la même table sont annulés |
 | Échec pendant l'écriture | transaction annulée, table finale inchangée |
 | Fichier déjà chargé en mode APPEND | ignoré (`DEJA_CHARGE`), sauf `P_FORCER` |

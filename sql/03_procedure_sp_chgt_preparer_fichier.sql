@@ -95,8 +95,13 @@ DECLARE
     v_n                 INTEGER;
     v_nb_erreurs        INTEGER DEFAULT 0;
     v_nb_avert          INTEGER DEFAULT 0;
+    v_nb_mal_formees    INTEGER DEFAULT 0;   -- lignes au mauvais nombre de champs, écartées
+    v_nb_invalides      INTEGER DEFAULT 0;   -- lignes avec une valeur incompatible avec la table, écartées
+    v_nb_ecartees       INTEGER DEFAULT 0;   -- total des lignes non chargées (illisibles + mal formées + invalides)
+    v_cond              VARCHAR;
     v_statut            VARCHAR;
     v_message           VARCHAR;
+    v_message_avert     VARCHAR;
 
     -- Expressions de conversion (gabarits : {v} = valeur, {f} = fonction)
     v_filtre            VARCHAR;
@@ -140,7 +145,7 @@ BEGIN
            UPPER(COALESCE(r.MODE_CHARGEMENT, 'OVERWRITE')),
            UPPER(COALESCE(NULLIF(o.OPT:typage_creation::VARCHAR, ''), 'VARCHAR')),
            COALESCE(TRY_TO_BOOLEAN(o.OPT:accepter_fichier_vide::VARCHAR), FALSE),
-           COALESCE(TRY_TO_NUMBER(o.OPT:seuil_lignes_rejetees::VARCHAR), 0),
+           TRY_TO_NUMBER(o.OPT:seuil_lignes_rejetees::VARCHAR),   -- NULL = aucune limite
            -- Problèmes de configuration, séparés par ' ; ' (NULL si aucun)
            NULLIF(ARRAY_TO_STRING(ARRAY_CONSTRUCT_COMPACT(
                IFF(r.OPTIONS IS NOT NULL AND NOT IS_OBJECT(r.OPTIONS), 'OPTIONS doit etre un objet JSON {...}', NULL),
@@ -275,7 +280,7 @@ BEGIN
             END FOR;
 
             v_sql := 'CREATE OR REPLACE TEMPORARY TABLE ED_UPLOADS.TMP_CHGT_BRUT '
-                  || '(NUM_LIGNE NUMBER, NB_CHAMPS NUMBER, EST_VIDE BOOLEAN, ' || v_def || ')';
+                  || '(NUM_LIGNE NUMBER, NB_CHAMPS NUMBER, EST_VIDE BOOLEAN, EST_REJETEE BOOLEAN, ' || v_def || ')';
             EXECUTE IMMEDIATE :v_sql;
 
             SELECT 'COPY INTO ED_UPLOADS.TMP_CHGT_BRUT (NUM_LIGNE, ' || :v_cols || ') '
@@ -319,7 +324,8 @@ BEGIN
         END WHILE;
 
         v_sql := 'UPDATE ED_UPLOADS.TMP_CHGT_BRUT SET NB_CHAMPS = ARRAY_SIZE(ARRAY_CONSTRUCT_COMPACT(' || v_cols || ')), '
-              || 'EST_VIDE = (ARRAY_TO_STRING(ARRAY_CONSTRUCT_COMPACT(' || v_cols || '), '''') = '''')';
+              || 'EST_VIDE = (ARRAY_TO_STRING(ARRAY_CONSTRUCT_COMPACT(' || v_cols || '), '''') = ''''), '
+              || 'EST_REJETEE = FALSE';
         EXECUTE IMMEDIATE :v_sql;
 
         -- -------------------------------------------------------------
@@ -330,14 +336,15 @@ BEGIN
                COUNT_IF(NUM_LIGNE > :v_nb_ignore AND NOT EST_VIDE)
           INTO :v_nb_lignes_vides, :v_nb_donnees
           FROM ED_UPLOADS.TMP_CHGT_BRUT;
-        v_filtre := 'b.NUM_LIGNE > ' || v_nb_ignore || ' AND NOT b.EST_VIDE';
+        -- Lignes de données retenues : les lignes écartées (EST_REJETEE) sortent du filtre au fil des contrôles
+        v_filtre := 'b.NUM_LIGNE > ' || v_nb_ignore || ' AND NOT b.EST_VIDE AND NOT b.EST_REJETEE';
 
         IF (v_lignes_rejetees > 0) THEN
             INSERT INTO ED_UPLOADS.TMP_CHGT_ANOMALIES
                 (NIVEAU, CODE_ANOMALIE, NB_LIGNES, NUMERO_LIGNE, MESSAGE)
-            SELECT IFF(:v_lignes_rejetees > :v_seuil_rejet, 'ERREUR', 'AVERTISSEMENT'), 'LIGNES_REJETEES',
+            SELECT 'AVERTISSEMENT', 'LIGNES_REJETEES',
                    :v_lignes_rejetees, :v_ligne_erreur,
-                   'Lignes illisibles (seuil tolere : ' || :v_seuil_rejet || '). Premiere erreur : ' || COALESCE(:v_premiere_erreur, '');
+                   'Lignes illisibles, ecartees (non chargees). Premiere erreur : ' || COALESCE(:v_premiere_erreur, '');
         END IF;
 
         IF (v_avec_entete) THEN
@@ -348,6 +355,13 @@ BEGIN
                        'Ligne d''en-tete ' || :v_nb_ignore || ' absente : fichier vide ou plus court que LIGNE_ENTETE';
                 RAISE e_bloquant;
             END IF;
+        END IF;
+
+        IF (v_nb_donnees = 0 AND COALESCE(v_lignes_rejetees, 0) > 0) THEN
+            INSERT INTO ED_UPLOADS.TMP_CHGT_ANOMALIES (NIVEAU, CODE_ANOMALIE, NB_LIGNES, MESSAGE)
+            SELECT 'ERREUR', 'TOUTES_LIGNES_ECARTEES', :v_lignes_rejetees,
+                   'Aucune ligne lisible : toutes les lignes sont ecartees, fichier refuse pour ne pas vider la table';
+            RAISE e_bloquant;
         END IF;
 
         IF (v_nb_donnees = 0) THEN
@@ -433,15 +447,22 @@ BEGIN
             EXECUTE IMMEDIATE :v_sql;
         END IF;
 
-        -- Lignes dont le nombre de champs ne correspond pas à l'en-tête (décalage de colonnes)
+        -- Lignes dont le nombre de champs ne correspond pas à l'en-tête (décalage de colonnes) :
+        -- écartées, le reste du fichier est chargé (avertissement)
         IF (v_nb_donnees > 0) THEN
-            INSERT INTO ED_UPLOADS.TMP_CHGT_ANOMALIES (NIVEAU, CODE_ANOMALIE, NB_LIGNES, NUMERO_LIGNE, EXEMPLE_VALEUR, MESSAGE)
-            SELECT 'ERREUR', 'LIGNES_MAL_FORMEES', COUNT(*), MIN(NUM_LIGNE), 'nb champs = ' || MIN(NB_CHAMPS) || ' a ' || MAX(NB_CHAMPS),
-                   'Lignes dont le nombre de champs differe de l''en-tete (' || :v_nb_col_fichier || ' attendus)'
-              FROM ED_UPLOADS.TMP_CHGT_BRUT
+            UPDATE ED_UPLOADS.TMP_CHGT_BRUT
+               SET EST_REJETEE = TRUE
              WHERE NUM_LIGNE > :v_nb_ignore AND NOT EST_VIDE
-               AND NB_CHAMPS NOT BETWEEN :v_nb_col_min AND :v_nb_col_fichier
-            HAVING COUNT(*) > 0;
+               AND NB_CHAMPS NOT BETWEEN :v_nb_col_min AND :v_nb_col_fichier;
+            SELECT COUNT_IF(EST_REJETEE) INTO :v_nb_mal_formees FROM ED_UPLOADS.TMP_CHGT_BRUT;
+            v_nb_mal_formees := COALESCE(v_nb_mal_formees, 0);
+            IF (v_nb_mal_formees > 0) THEN
+                INSERT INTO ED_UPLOADS.TMP_CHGT_ANOMALIES (NIVEAU, CODE_ANOMALIE, NB_LIGNES, NUMERO_LIGNE, EXEMPLE_VALEUR, MESSAGE)
+                SELECT 'AVERTISSEMENT', 'LIGNES_MAL_FORMEES', COUNT(*), MIN(NUM_LIGNE), 'nb champs = ' || MIN(NB_CHAMPS) || ' a ' || MAX(NB_CHAMPS),
+                       'Lignes ecartees : nombre de champs different de l''en-tete (' || :v_nb_col_fichier || ' attendus)'
+                  FROM ED_UPLOADS.TMP_CHGT_BRUT
+                 WHERE EST_REJETEE;
+            END IF;
         END IF;
 
         SELECT COUNT_IF(NIVEAU = 'ERREUR') INTO :v_n FROM ED_UPLOADS.TMP_CHGT_ANOMALIES;
@@ -708,12 +729,55 @@ BEGIN
         IF (v_union IS NOT NULL AND v_nb_donnees > 0) THEN
             v_sql := 'INSERT INTO ED_UPLOADS.TMP_CHGT_ANOMALIES '
                   || '(NIVEAU, CODE_ANOMALIE, COLONNE, NB_LIGNES, NUMERO_LIGNE, EXEMPLE_VALEUR, MESSAGE) '
-                  || 'SELECT ''ERREUR'', a.VALUE:code::VARCHAR, a.VALUE:col::VARCHAR, a.VALUE:nb::NUMBER, '
-                  || 'a.VALUE:ligne::NUMBER, a.VALUE:ex::VARCHAR, a.VALUE:msg::VARCHAR '
+                  || 'SELECT ''AVERTISSEMENT'', a.VALUE:code::VARCHAR, a.VALUE:col::VARCHAR, a.VALUE:nb::NUMBER, '
+                  || 'a.VALUE:ligne::NUMBER, a.VALUE:ex::VARCHAR, ''Lignes ecartees : '' || a.VALUE:msg::VARCHAR '
                   || 'FROM (SELECT ARRAY_CONSTRUCT(' || v_union || ') AS CONTROLES '
                   || 'FROM ED_UPLOADS.TMP_CHGT_BRUT b WHERE ' || v_filtre || ') s, '
                   || 'LATERAL FLATTEN(INPUT => s.CONTROLES) a WHERE a.VALUE:nb::NUMBER > 0';
             EXECUTE IMMEDIATE :v_sql;
+        END IF;
+
+        -- Lignes en défaut écartées : le reste du fichier est chargé (avertissements ci-dessus)
+        SELECT LISTAGG(COND, ' OR ')
+          INTO :v_cond
+          FROM (
+                SELECT '((' || EXPR_SRC || ') IS NOT NULL AND (' || EXPR_CONV || ') IS NULL)' AS COND
+                  FROM ED_UPLOADS.TMP_CHGT_MAPPING
+                 WHERE TYPE_BASE <> 'TEXT'
+                UNION ALL
+                SELECT '(LENGTH(REGEXP_SUBSTR(' || REPLACE(:v_tpl_num, '{v}', EXPR_SRC)
+                    || ', ''[.]([0-9]*[1-9])0*$'', 1, 1, ''e'', 1)) > ' || COALESCE(NUM_SCALE, 0) || ')'
+                  FROM ED_UPLOADS.TMP_CHGT_MAPPING
+                 WHERE TYPE_BASE = 'NUMBER'
+                UNION ALL
+                SELECT '(LENGTH(' || EXPR_SRC || ') > ' || LONGUEUR_MAX || ')'
+                  FROM ED_UPLOADS.TMP_CHGT_MAPPING
+                 WHERE TYPE_BASE = 'TEXT' AND LONGUEUR_MAX IS NOT NULL AND LONGUEUR_MAX < 16777216
+                UNION ALL
+                SELECT '((' || EXPR_SRC || ') IS NULL)'
+                  FROM ED_UPLOADS.TMP_CHGT_MAPPING
+                 WHERE NOT NULLABLE
+               );
+        v_cond := NULLIF(v_cond, '');   -- LISTAGG sans ligne renvoie '' et non NULL
+        IF (v_cond IS NOT NULL AND v_nb_donnees > 0) THEN
+            v_sql := 'UPDATE ED_UPLOADS.TMP_CHGT_BRUT SET EST_REJETEE = TRUE WHERE NUM_LIGNE IN ('
+                  || 'SELECT b.NUM_LIGNE FROM ED_UPLOADS.TMP_CHGT_BRUT b WHERE ' || v_filtre || ' AND (' || v_cond || '))';
+            EXECUTE IMMEDIATE :v_sql;
+            SELECT COUNT_IF(EST_REJETEE) INTO :v_n FROM ED_UPLOADS.TMP_CHGT_BRUT;
+            v_nb_invalides := COALESCE(v_n, 0) - v_nb_mal_formees;
+        END IF;
+
+        -- Aucune ligne valide, ou plus de lignes écartées que le seuil fixé : fichier refusé
+        v_nb_ecartees := COALESCE(v_lignes_rejetees, 0) + v_nb_mal_formees + v_nb_invalides;
+        IF (v_nb_donnees > 0 AND v_nb_donnees - v_nb_mal_formees - v_nb_invalides <= 0) THEN
+            INSERT INTO ED_UPLOADS.TMP_CHGT_ANOMALIES (NIVEAU, CODE_ANOMALIE, NB_LIGNES, MESSAGE)
+            SELECT 'ERREUR', 'TOUTES_LIGNES_ECARTEES', :v_nb_ecartees,
+                   'Aucune ligne valide : toutes les lignes sont ecartees, fichier refuse pour ne pas vider la table';
+        ELSEIF (v_seuil_rejet IS NOT NULL AND v_nb_ecartees > v_seuil_rejet) THEN
+            INSERT INTO ED_UPLOADS.TMP_CHGT_ANOMALIES (NIVEAU, CODE_ANOMALIE, NB_LIGNES, MESSAGE)
+            SELECT 'ERREUR', 'TROP_DE_LIGNES_ECARTEES', :v_nb_ecartees,
+                   :v_nb_ecartees || ' ligne(s) ecartee(s), au-dela du seuil tolere (options.seuil_lignes_rejetees = '
+                   || :v_seuil_rejet || ') : fichier refuse';
         END IF;
 
         SELECT COUNT_IF(NIVEAU = 'ERREUR') INTO :v_n FROM ED_UPLOADS.TMP_CHGT_ANOMALIES;
@@ -754,11 +818,12 @@ BEGIN
          WHERE TECHNIQUE
             OR NOM_COLONNE IN (SELECT NOM_COLONNE FROM ED_UPLOADS.TMP_CHGT_MAPPING);
 
-        IF (v_nb_temp <> v_nb_donnees) THEN
+        IF (v_nb_temp <> v_nb_donnees - v_nb_mal_formees - v_nb_invalides) THEN
             INSERT INTO ED_UPLOADS.TMP_CHGT_ANOMALIES (NIVEAU, CODE_ANOMALIE, NB_LIGNES, MESSAGE)
-            SELECT 'ERREUR', 'ECART_LIGNES', ABS(:v_nb_donnees - :v_nb_temp),
-                   'Lignes inserees en table temporaire (' || :v_nb_temp || ') differentes des lignes de donnees lues ('
-                   || :v_nb_donnees || ')';
+            SELECT 'ERREUR', 'ECART_LIGNES', ABS(:v_nb_donnees - :v_nb_mal_formees - :v_nb_invalides - :v_nb_temp),
+                   'Lignes inserees en table temporaire (' || :v_nb_temp || ') differentes des lignes de donnees retenues ('
+                   || (:v_nb_donnees - :v_nb_mal_formees - :v_nb_invalides) || ' = ' || :v_nb_donnees || ' lues - '
+                   || (:v_nb_mal_formees + :v_nb_invalides) || ' ecartees)';
         END IF;
 
     EXCEPTION
@@ -801,6 +866,20 @@ BEGIN
         v_nb_temp := 0;
     ELSE
         v_message := NULL;
+    END IF;
+
+    -- Avertissements : nombre de lignes écartées et raison, lisibles directement dans LOG_CHARGEMENT_FICHIER
+    IF (v_nb_avert > 0) THEN
+        SELECT LISTAGG(CODE_ANOMALIE || IFF(COLONNE IS NULL, '', ' [' || LEFT(COLONNE, 100) || ']')
+                       || IFF(NB_LIGNES IS NULL, '', ' : ' || NB_LIGNES || ' ligne(s)')
+                       || IFF(NUMERO_LIGNE IS NULL, '', ', 1re ligne ' || NUMERO_LIGNE), ' ; ')
+                   WITHIN GROUP (ORDER BY CODE_ANOMALIE, COLONNE)
+          INTO :v_message_avert
+          FROM ED_UPLOADS.TMP_CHGT_ANOMALIES
+         WHERE NIVEAU = 'AVERTISSEMENT';
+        v_message := LEFT(COALESCE(v_message || '. ', '')
+                     || IFF(v_nb_ecartees > 0, v_nb_ecartees || ' ligne(s) ecartee(s). ', '')
+                     || 'Avertissements : ' || COALESCE(NULLIF(v_message_avert, ''), 'voir LOG_CHARGEMENT_ERREUR'), 10000);
     END IF;
 
     UPDATE ED_UPLOADS.LOG_CHARGEMENT_FICHIER
