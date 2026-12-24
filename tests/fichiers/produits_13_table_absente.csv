@@ -1,0 +1,4 @@
+Code produit,Libellé,Prix,Stock,Date création,Actif
+P001,Clavier,25.90,10,2024-01-15,TRUE
+P002,Souris,12.5,0,2024-02-01,FALSE
+P003,"Ecran 27, 4K",349.99,3,2024-03-10,TRUE
