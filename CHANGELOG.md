@@ -29,6 +29,9 @@
 - Table absente : créée avec **seulement les colonnes du fichier**, sans `NOM_FICHIER`, `NUM_LIGNE_FICHIER`, `ID_EXECUTION`, `DT_INSERT` (une table existante qui a ces colonnes continue d'être remplie).
 - Listes construites par des boucles `FOR` dans la procédure au lieu de `FLATTEN(ARRAY_GENERATE_RANGE(1, :n))` / `SPLIT_TO_TABLE(:variable)`, qui ont rendu une liste vide sur Snowflake (`CREATE ... TMP_CHGT_BRUT (..., BOOLEAN, )`) : colonnes `C1..Ck` de lecture brute, colonnes `COL_001..` d'un fichier sans en-tête, valeurs lues comme NULL.
 
+- Fichier sans aucune anomalie chargé dans une table **déjà existante** : il finissait en `ERREUR` sans message ni ligne d'anomalie (`NB_ERREURS` à NULL, 0 ligne en table finale). Le comptage des anomalies rendait NULL sur une liste d'anomalies vide ; il est maintenant fait seul et ramené à 0.
+- `LOG_CHARGEMENT_ERREUR` ne reçoit plus que les vraies anomalies (`ERREUR`, `AVERTISSEMENT`). Les lignes `INFO` (`TABLE_CREEE`, `STRUCTURE_DEFINIE`, `COLONNE_OPTIONNELLE_ABSENTE`) n'y sont plus écrites ; une table créée se voit dans `LOG_CHARGEMENT_FICHIER` (`TABLE_CREEE = TRUE`, « Table creee » dans `MESSAGE`).
+
 **Lisibilité**
 - `FN_CHGT_MAINTENANT()` remplace les 12 répétitions de `CONVERT_TIMEZONE('Europe/Paris', ...)`.
 - `SP_CHGT_NETTOYER_CONVERSIONS` remplace le nettoyage des CSV issus des XLSX écrit deux fois dans `SP_CHARGER_FICHIERS`.

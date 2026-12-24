@@ -154,13 +154,15 @@ Une table créée par le mécanisme n'en a pas. Si une table **existante** a des
 
 ## 5. Cas gérés
 
+`LOG_CHARGEMENT_ERREUR` ne contient que des anomalies : niveau `ERREUR` (fichier refusé) ou `AVERTISSEMENT` (fichier chargé, à regarder). Les simples informations (table créée, structure définie) restent dans `LOG_CHARGEMENT_FICHIER`.
+
 | Cas | Niveau | Code anomalie | Statut fichier |
 | --- | --- | --- | --- |
 | Fichier correct | | | `CHARGE` |
 | Fichier correct avec avertissement | AVERTISSEMENT | (voir ci-dessous) | `CHARGE_AVEC_AVERTISSEMENT` |
 | Aucune règle ne correspond | ERREUR | `FICHIER_NON_RECONNU` | `NON_RECONNU` |
 | Plusieurs règles correspondent | ERREUR | `FICHIER_AMBIGU` | `AMBIGU` |
-| Déjà chargé en APPEND | INFO | | `DEJA_CHARGE` |
+| Déjà chargé en APPEND | | | `DEJA_CHARGE` |
 | Règle mal renseignée (nom de table, mode, séparateur, clé ou valeur d'`OPTIONS`) | ERREUR | `CONFIG_INVALIDE` | `ERREUR` |
 | Extension `.xls` | ERREUR | `FORMAT_NON_SUPPORTE` | `ERREUR` |
 | Conversion XLSX impossible (feuille absente, fichier abîmé) | ERREUR | `CONVERSION_XLSX` | `ERREUR` |
@@ -168,13 +170,13 @@ Une table créée par le mécanisme n'en a pas. Si une table **existante** a des
 | Lignes rejetées par `COPY` | AVERTISSEMENT jusqu'au seuil, ERREUR au-delà | `LIGNES_REJETEES` | `CHARGE_AVEC_AVERTISSEMENT` ou `ERREUR` |
 | Plus de 3 200 colonnes | ERREUR | `TROP_DE_COLONNES` | `ERREUR` |
 | En-tête attendu mais fichier trop court | ERREUR | `ENTETE_ABSENTE` | `ERREUR` |
-| Aucune ligne de données | ERREUR (ou INFO si accepté) | `FICHIER_VIDE` | `ERREUR` ou `CHARGE` |
+| Aucune ligne de données | ERREUR (AVERTISSEMENT si accepté) | `FICHIER_VIDE` | `ERREUR` ou `CHARGE` |
 | Lignes entièrement vides | AVERTISSEMENT | `LIGNES_VIDES` | lignes ignorées |
 | Deux colonnes de même nom dans l'en-tête | ERREUR | `ENTETE_DOUBLON` | `ERREUR` |
 | Colonne d'en-tête sans nom | ERREUR | `COLONNE_SANS_NOM` | `ERREUR` |
 | Lignes avec un nombre de champs différent de l'en-tête | ERREUR | `LIGNES_MAL_FORMEES` | `ERREUR` |
 | Colonne de la table absente du fichier | ERREUR | `COLONNE_MANQUANTE` | `ERREUR` |
-| Colonne absente mais avec valeur par défaut ou auto-incrément | INFO | `COLONNE_OPTIONNELLE_ABSENTE` | non bloquant |
+| Colonne absente mais avec valeur par défaut ou auto-incrément | | | non bloquant, rien dans le log des anomalies |
 | Colonne en plus dans le fichier | AVERTISSEMENT | `COLONNE_EN_PLUS` | chargé, colonne ignorée |
 | Colonnes dans un autre ordre | ERREUR | `ORDRE_COLONNES_CHANGE` | `ERREUR` |
 | Aucune colonne commune | ERREUR | `AUCUNE_COLONNE_COMMUNE` | `ERREUR` |
@@ -183,7 +185,7 @@ Une table créée par le mécanisme n'en a pas. Si une table **existante** a des
 | Texte plus long que la colonne | ERREUR | `LONGUEUR_DEPASSEE` | `ERREUR` |
 | Valeur vide dans une colonne NOT NULL | ERREUR | `VALEUR_NULLE_INTERDITE` | `ERREUR` |
 | Lignes perdues entre fichier, table temporaire et table finale | ERREUR | `ECART_LIGNES` | `ERREUR` |
-| Table créée par le chargement | INFO | `TABLE_CREEE` / `STRUCTURE_DEFINIE` | `CHARGE` |
+| Table créée par le chargement | | | `CHARGE`, `TABLE_CREEE = TRUE` et « Table creee » dans le `MESSAGE` de `LOG_CHARGEMENT_FICHIER` |
 | Échec de la création de la table | ERREUR | `CREATION_TABLE_ECHEC` | `ERREUR` |
 | Échec de l'écriture finale | ERREUR | `INSERTION_ECHEC` | `ERREUR` |
 | Autre fichier de la même table en erreur | | | `ANNULE` |

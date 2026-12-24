@@ -1,5 +1,5 @@
 -- =====================================================================
--- ED_UPLOADS : script complet a jour (24/12/2026, version du commit a3ecfb6)
+-- ED_UPLOADS : script complet a jour (24/12/2026)
 -- Un Run All installe tout, dans l'ordre : 01 tables, 02 conversion xlsx,
 -- 03 preparation du fichier, 04 SP_CHARGER_FICHIERS.
 -- La partie 05 (exemples) est en commentaire a la fin.
@@ -14,7 +14,7 @@
 --   META_CHARGEMENT_FICHIER    : paramétrage, une ligne = une règle (famille de fichiers -> table)
 --                                3 colonnes obligatoires, le reste a une valeur par défaut
 --   LOG_CHARGEMENT_FICHIER     : une ligne par fichier reçu (lignes du fichier vs lignes chargées)
---   LOG_CHARGEMENT_ERREUR      : une ligne par anomalie (ERREUR, AVERTISSEMENT, INFO)
+--   LOG_CHARGEMENT_ERREUR      : une ligne par anomalie (ERREUR, AVERTISSEMENT), rien d'autre
 --   V_CHARGEMENT_EXECUTION     : vue, une ligne par appel, calculée depuis LOG_CHARGEMENT_FICHIER
 --   FN_CHGT_NORMALISER_NOM, FN_CHGT_LITTERAL, FN_CHGT_TYPE_SQL, FN_CHGT_MAINTENANT : fonctions utilitaires
 --
@@ -107,7 +107,7 @@ CREATE TABLE IF NOT EXISTS LOG_CHARGEMENT_ERREUR (
     STAGE                      VARCHAR(300),
     NOM_FICHIER                VARCHAR(1000),
     TABLE_CIBLE                VARCHAR(500),
-    NIVEAU                     VARCHAR(20),       -- ERREUR | AVERTISSEMENT | INFO
+    NIVEAU                     VARCHAR(20),       -- ERREUR | AVERTISSEMENT
     CODE_ANOMALIE              VARCHAR(50),       -- COLONNE_MANQUANTE, COLONNE_EN_PLUS, TYPE_INCOMPATIBLE... (voir docs)
     COLONNE                    VARCHAR(2000),
     NB_LIGNES                  NUMBER(38,0),      -- nombre de lignes concernées
@@ -1112,16 +1112,25 @@ BEGIN
     SELECT :P_ID_EXECUTION, :P_ID_REGLE, :P_STAGE, :P_FICHIER, :P_TABLE_CIBLE, NIVEAU, CODE_ANOMALIE, LEFT(COLONNE, 2000),
            NB_LIGNES, NUMERO_LIGNE, LEFT(EXEMPLE_VALEUR, 1000), MESSAGE,
            ED_UPLOADS.FN_CHGT_MAINTENANT()
-      FROM ED_UPLOADS.TMP_CHGT_ANOMALIES;
+      FROM ED_UPLOADS.TMP_CHGT_ANOMALIES
+     WHERE NIVEAU <> 'INFO';   -- le log ne garde que les vraies anomalies (ERREUR, AVERTISSEMENT)
 
-    SELECT COUNT_IF(NIVEAU = 'ERREUR'), COUNT_IF(NIVEAU = 'AVERTISSEMENT'),
-           LISTAGG(DISTINCT IFF(NIVEAU = 'ERREUR', CODE_ANOMALIE, NULL), ', ')
-      INTO :v_nb_erreurs, :v_nb_avert, :v_message
+    -- Comptage seul : avec LISTAGG(DISTINCT ...) dans la même requête, une table d'anomalies vide
+    -- (fichier parfait sur une table existante) rendait NULL au lieu de 0 et le fichier passait en ERREUR
+    -- sans message. COALESCE par sécurité.
+    SELECT COUNT_IF(NIVEAU = 'ERREUR'), COUNT_IF(NIVEAU = 'AVERTISSEMENT')
+      INTO :v_nb_erreurs, :v_nb_avert
       FROM ED_UPLOADS.TMP_CHGT_ANOMALIES;
+    v_nb_erreurs := COALESCE(v_nb_erreurs, 0);
+    v_nb_avert   := COALESCE(v_nb_avert, 0);
 
     v_statut := IFF(v_nb_erreurs = 0, 'VALIDE', 'ERREUR');
     IF (v_nb_erreurs > 0) THEN
-        v_message := 'Erreurs : ' || v_message || '. Detail dans LOG_CHARGEMENT_ERREUR';
+        SELECT LISTAGG(DISTINCT CODE_ANOMALIE, ', ')
+          INTO :v_message
+          FROM ED_UPLOADS.TMP_CHGT_ANOMALIES
+         WHERE NIVEAU = 'ERREUR';
+        v_message := 'Erreurs : ' || COALESCE(NULLIF(v_message, ''), 'voir le detail') || '. Detail dans LOG_CHARGEMENT_ERREUR';
         v_nb_temp := 0;
     ELSE
         v_message := NULL;
@@ -1613,16 +1622,11 @@ BEGIN
                                              || ' presente(s) dans le fichier'
                                              || IFF(NB_LIGNES_FICHIER <> NB_LIGNES_TABLE_TEMPORAIRE,
                                                     ' (ecart : lignes vides ou rejetees, voir LOG_CHARGEMENT_ERREUR)', '')
-                                             || IFF(:v_mode = 'OVERWRITE', '. Table remplacee (INSERT OVERWRITE)', '. Lignes ajoutees (INSERT)'),
+                                             || IFF(:v_mode = 'OVERWRITE', '. Table remplacee (INSERT OVERWRITE)', '. Lignes ajoutees (INSERT)')
+                                             || IFF(:v_table_creee, '. Table creee a partir du fichier', ''),
                                    DT_FIN = :v_maintenant
                              WHERE ID_EXECUTION = :v_run AND TABLE_CIBLE = :v_table_complete AND STATUT = 'VALIDE';
 
-                            IF (v_table_creee) THEN
-                                INSERT INTO ED_UPLOADS.LOG_CHARGEMENT_ERREUR
-                                    (ID_EXECUTION, TABLE_CIBLE, NIVEAU, CODE_ANOMALIE, MESSAGE, DT_ANOMALIE)
-                                SELECT :v_run, :v_table_complete, 'INFO', 'TABLE_CREEE',
-                                       'Table creee : ' || :v_def, :v_maintenant;
-                            END IF;
                         END IF;
                     END IF;
                 END IF;

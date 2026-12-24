@@ -447,16 +447,11 @@ BEGIN
                                              || ' presente(s) dans le fichier'
                                              || IFF(NB_LIGNES_FICHIER <> NB_LIGNES_TABLE_TEMPORAIRE,
                                                     ' (ecart : lignes vides ou rejetees, voir LOG_CHARGEMENT_ERREUR)', '')
-                                             || IFF(:v_mode = 'OVERWRITE', '. Table remplacee (INSERT OVERWRITE)', '. Lignes ajoutees (INSERT)'),
+                                             || IFF(:v_mode = 'OVERWRITE', '. Table remplacee (INSERT OVERWRITE)', '. Lignes ajoutees (INSERT)')
+                                             || IFF(:v_table_creee, '. Table creee a partir du fichier', ''),
                                    DT_FIN = :v_maintenant
                              WHERE ID_EXECUTION = :v_run AND TABLE_CIBLE = :v_table_complete AND STATUT = 'VALIDE';
 
-                            IF (v_table_creee) THEN
-                                INSERT INTO ED_UPLOADS.LOG_CHARGEMENT_ERREUR
-                                    (ID_EXECUTION, TABLE_CIBLE, NIVEAU, CODE_ANOMALIE, MESSAGE, DT_ANOMALIE)
-                                SELECT :v_run, :v_table_complete, 'INFO', 'TABLE_CREEE',
-                                       'Table creee : ' || :v_def, :v_maintenant;
-                            END IF;
                         END IF;
                     END IF;
                 END IF;

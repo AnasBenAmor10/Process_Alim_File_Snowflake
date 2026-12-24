@@ -779,16 +779,25 @@ BEGIN
     SELECT :P_ID_EXECUTION, :P_ID_REGLE, :P_STAGE, :P_FICHIER, :P_TABLE_CIBLE, NIVEAU, CODE_ANOMALIE, LEFT(COLONNE, 2000),
            NB_LIGNES, NUMERO_LIGNE, LEFT(EXEMPLE_VALEUR, 1000), MESSAGE,
            ED_UPLOADS.FN_CHGT_MAINTENANT()
-      FROM ED_UPLOADS.TMP_CHGT_ANOMALIES;
+      FROM ED_UPLOADS.TMP_CHGT_ANOMALIES
+     WHERE NIVEAU <> 'INFO';   -- le log ne garde que les vraies anomalies (ERREUR, AVERTISSEMENT)
 
-    SELECT COUNT_IF(NIVEAU = 'ERREUR'), COUNT_IF(NIVEAU = 'AVERTISSEMENT'),
-           LISTAGG(DISTINCT IFF(NIVEAU = 'ERREUR', CODE_ANOMALIE, NULL), ', ')
-      INTO :v_nb_erreurs, :v_nb_avert, :v_message
+    -- Comptage seul : avec LISTAGG(DISTINCT ...) dans la même requête, une table d'anomalies vide
+    -- (fichier parfait sur une table existante) rendait NULL au lieu de 0 et le fichier passait en ERREUR
+    -- sans message. COALESCE par sécurité.
+    SELECT COUNT_IF(NIVEAU = 'ERREUR'), COUNT_IF(NIVEAU = 'AVERTISSEMENT')
+      INTO :v_nb_erreurs, :v_nb_avert
       FROM ED_UPLOADS.TMP_CHGT_ANOMALIES;
+    v_nb_erreurs := COALESCE(v_nb_erreurs, 0);
+    v_nb_avert   := COALESCE(v_nb_avert, 0);
 
     v_statut := IFF(v_nb_erreurs = 0, 'VALIDE', 'ERREUR');
     IF (v_nb_erreurs > 0) THEN
-        v_message := 'Erreurs : ' || v_message || '. Detail dans LOG_CHARGEMENT_ERREUR';
+        SELECT LISTAGG(DISTINCT CODE_ANOMALIE, ', ')
+          INTO :v_message
+          FROM ED_UPLOADS.TMP_CHGT_ANOMALIES
+         WHERE NIVEAU = 'ERREUR';
+        v_message := 'Erreurs : ' || COALESCE(NULLIF(v_message, ''), 'voir le detail') || '. Detail dans LOG_CHARGEMENT_ERREUR';
         v_nb_temp := 0;
     ELSE
         v_message := NULL;

@@ -4,7 +4,7 @@
 --   META_CHARGEMENT_FICHIER    : paramétrage, une ligne = une règle (famille de fichiers -> table)
 --                                3 colonnes obligatoires, le reste a une valeur par défaut
 --   LOG_CHARGEMENT_FICHIER     : une ligne par fichier reçu (lignes du fichier vs lignes chargées)
---   LOG_CHARGEMENT_ERREUR      : une ligne par anomalie (ERREUR, AVERTISSEMENT, INFO)
+--   LOG_CHARGEMENT_ERREUR      : une ligne par anomalie (ERREUR, AVERTISSEMENT), rien d'autre
 --   V_CHARGEMENT_EXECUTION     : vue, une ligne par appel, calculée depuis LOG_CHARGEMENT_FICHIER
 --   FN_CHGT_NORMALISER_NOM, FN_CHGT_LITTERAL, FN_CHGT_TYPE_SQL, FN_CHGT_MAINTENANT : fonctions utilitaires
 --
@@ -97,7 +97,7 @@ CREATE TABLE IF NOT EXISTS LOG_CHARGEMENT_ERREUR (
     STAGE                      VARCHAR(300),
     NOM_FICHIER                VARCHAR(1000),
     TABLE_CIBLE                VARCHAR(500),
-    NIVEAU                     VARCHAR(20),       -- ERREUR | AVERTISSEMENT | INFO
+    NIVEAU                     VARCHAR(20),       -- ERREUR | AVERTISSEMENT
     CODE_ANOMALIE              VARCHAR(50),       -- COLONNE_MANQUANTE, COLONNE_EN_PLUS, TYPE_INCOMPATIBLE... (voir docs)
     COLONNE                    VARCHAR(2000),
     NB_LIGNES                  NUMBER(38,0),      -- nombre de lignes concernées
