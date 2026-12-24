@@ -111,6 +111,9 @@ DECLARE
     v_tech_vals         VARCHAR;
     v_nom_court         VARCHAR;
     v_max_pos           INTEGER;
+    v_j                 INTEGER;
+    v_item              VARCHAR;
+    v_lit               VARCHAR;
 BEGIN
     CREATE OR REPLACE TEMPORARY TABLE ED_UPLOADS.TMP_CHGT_ANOMALIES (
         NIVEAU VARCHAR, CODE_ANOMALIE VARCHAR, COLONNE VARCHAR, NB_LIGNES NUMBER,
@@ -255,15 +258,21 @@ BEGIN
             || ' ENCODING = ' || ED_UPLOADS.FN_CHGT_LITTERAL(:v_encodage)
           INTO :v_ff;
 
-        SELECT GREATEST(COUNT_IF(NOT TECHNIQUE) + 20, 50) INTO :v_k
+        SELECT GREATEST(COALESCE(COUNT_IF(NOT TECHNIQUE), 0) + 20, 50) INTO :v_k
           FROM ED_UPLOADS.TMP_CHGT_COLONNES_CIBLE;
+        v_k := COALESCE(v_k, 50);
 
         WHILE (NOT v_k_ok) DO
-            SELECT LISTAGG('C' || f.VALUE::INT, ', ')            WITHIN GROUP (ORDER BY f.VALUE::INT),
-                   LISTAGG('C' || f.VALUE::INT || ' VARCHAR', ', ') WITHIN GROUP (ORDER BY f.VALUE::INT),
-                   LISTAGG('t.$' || f.VALUE::INT, ', ')          WITHIN GROUP (ORDER BY f.VALUE::INT)
-              INTO :v_cols, :v_def, :v_sel
-              FROM TABLE(FLATTEN(INPUT => ARRAY_GENERATE_RANGE(1, :v_k + 1))) f;
+            -- Listes C1..Ck construites par une boucle (la version FLATTEN(ARRAY_GENERATE_RANGE(1, :v_k + 1))
+            -- renvoyait une liste vide sur Snowflake : CREATE TABLE ... BOOLEAN, ) en erreur)
+            v_cols := '';
+            v_def  := '';
+            v_sel  := '';
+            FOR i IN 1 TO v_k DO
+                v_cols := v_cols || IFF(i > 1, ', ', '') || 'C' || i;
+                v_def  := v_def  || IFF(i > 1, ', ', '') || 'C' || i || ' VARCHAR';
+                v_sel  := v_sel  || IFF(i > 1, ', ', '') || 't.$' || i;
+            END FOR;
 
             v_sql := 'CREATE OR REPLACE TEMPORARY TABLE ED_UPLOADS.TMP_CHGT_BRUT '
                   || '(NUM_LIGNE NUMBER, NB_CHAMPS NUMBER, EST_VIDE BOOLEAN, ' || v_def || ')';
@@ -385,10 +394,18 @@ BEGIN
              WHERE NUM_LIGNE > :v_nb_ignore AND NOT EST_VIDE;
             v_nb_col_fichier := COALESCE(v_nb_col_fichier, 0);
             v_nb_col_min     := v_nb_col_fichier;
-            CREATE OR REPLACE TEMPORARY TABLE ED_UPLOADS.TMP_CHGT_COLONNES_FICHIER AS
-                SELECT f.VALUE::INT AS POS_FICHIER, NULL::VARCHAR AS NOM_BRUT,
-                       ED_UPLOADS.FN_CHGT_NORMALISER_NOM('COL_' || LPAD(f.VALUE::INT, 3, '0')) AS NOM_NORMALISE
-                FROM TABLE(FLATTEN(INPUT => ARRAY_GENERATE_RANGE(1, :v_nb_col_fichier + 1))) f;
+            -- Colonnes COL_001..COL_N construites par une boucle (pas de FLATTEN(ARRAY_GENERATE_RANGE(1, :n)),
+            -- qui a renvoyé une liste vide sur Snowflake pour les colonnes C1..Ck)
+            CREATE OR REPLACE TEMPORARY TABLE ED_UPLOADS.TMP_CHGT_COLONNES_FICHIER
+                (POS_FICHIER NUMBER, NOM_BRUT VARCHAR, NOM_NORMALISE VARCHAR);
+            IF (v_nb_col_fichier > 0) THEN
+                v_sql := '';
+                FOR i IN 1 TO v_nb_col_fichier DO
+                    v_sql := v_sql || IFF(i > 1, ', ', '') || '(' || i || ', NULL, ''COL_' || LPAD(i, 3, '0') || ''')';
+                END FOR;
+                v_sql := 'INSERT INTO ED_UPLOADS.TMP_CHGT_COLONNES_FICHIER (POS_FICHIER, NOM_BRUT, NOM_NORMALISE) VALUES ' || v_sql;
+                EXECUTE IMMEDIATE :v_sql;
+            END IF;
         END IF;
 
         -- Noms en double dans l'en-tête
@@ -435,10 +452,19 @@ BEGIN
         -- -------------------------------------------------------------
         -- Gabarits de conversion texte -> type
         -- -------------------------------------------------------------
-        SELECT COALESCE(LISTAGG(ED_UPLOADS.FN_CHGT_LITTERAL(TRIM(s.VALUE::VARCHAR)), ', '), '')
-          INTO :v_liste_null
-          FROM TABLE(SPLIT_TO_TABLE(:v_valeurs_null, '|')) s
-         WHERE TRIM(s.VALUE::VARCHAR) <> '';
+        -- Valeurs lues comme NULL (options.valeurs_null, séparées par |) -> 'v1', 'v2'...
+        -- Boucle plutôt que SPLIT_TO_TABLE(:variable), même piège que pour les colonnes C1..Ck.
+        v_liste_null := '';
+        SELECT ARRAY_SIZE(SPLIT(:v_valeurs_null, '|')) INTO :v_n;
+        v_n := COALESCE(v_n, 0);
+        FOR i IN 1 TO v_n DO
+            v_j := i - 1;
+            SELECT TRIM(GET(SPLIT(:v_valeurs_null, '|'), :v_j)::VARCHAR) INTO :v_item;
+            IF (COALESCE(v_item, '') <> '') THEN
+                SELECT ED_UPLOADS.FN_CHGT_LITTERAL(:v_item) INTO :v_lit;
+                v_liste_null := v_liste_null || IFF(v_liste_null = '', '', ', ') || v_lit;
+            END IF;
+        END FOR;
 
         v_tpl_src := IFF(v_liste_null = '',
                          'NULLIF({v}, '''')',
