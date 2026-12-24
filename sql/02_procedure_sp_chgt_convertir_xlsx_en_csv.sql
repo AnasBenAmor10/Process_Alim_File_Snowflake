@@ -15,7 +15,9 @@
 -- Valeurs : dates en AAAA-MM-JJ, dates-heures en AAAA-MM-JJ HH:MI:SS, booléens TRUE/FALSE,
 -- nombres sans notation locale (point décimal), formules : dernière valeur calculée par Excel.
 -- =====================================================================
-CREATE OR REPLACE PROCEDURE BD_LEGACY_SDD_C3.BSPOC.SP_CHGT_CONVERTIR_XLSX_EN_CSV(
+USE DATABASE BD_LEGACY_SDD_C3;
+USE SCHEMA ED_UPLOADS;
+CREATE OR REPLACE PROCEDURE SP_CHGT_CONVERTIR_XLSX_EN_CSV(
     P_FICHIER_SOURCE VARCHAR,
     P_FICHIER_CIBLE  VARCHAR,
     P_NOM_FEUILLE    VARCHAR

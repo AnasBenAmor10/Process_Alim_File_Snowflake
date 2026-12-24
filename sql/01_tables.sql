@@ -1,5 +1,5 @@
 -- =====================================================================
--- 01 - Objets du mécanisme de chargement de fichiers (BD_LEGACY_SDD_C3.BSPOC)
+-- 01 - Objets du mécanisme de chargement de fichiers (schéma ED_UPLOADS de BD_LEGACY_SDD_C3)
 --
 --   META_CHARGEMENT_FICHIER    : paramétrage, une ligne = une règle (famille de fichiers -> table)
 --                                3 colonnes obligatoires, le reste a une valeur par défaut
@@ -8,24 +8,24 @@
 --   V_CHARGEMENT_EXECUTION     : vue, une ligne par appel, calculée depuis LOG_CHARGEMENT_FICHIER
 --   FN_CHGT_NORMALISER_NOM, FN_CHGT_LITTERAL, FN_CHGT_TYPE_SQL, FN_CHGT_MAINTENANT : fonctions utilitaires
 --
--- Version 2 déjà déployée (ancienne table de 32 colonnes) : exécuter d'abord
--- sql/00_migration_v2_vers_v3.sql, qui la renomme et reprend les règles.
+-- Version précédente déjà déployée dans BSPOC : exécuter d'abord sql/00_reprise_depuis_bspoc.sql,
+-- qui recopie les règles et l'historique dans ED_UPLOADS sans rien supprimer dans BSPOC.
 --
 -- Script rejouable : CREATE ... IF NOT EXISTS pour les tables, OR REPLACE pour le reste.
 -- =====================================================================
 USE DATABASE BD_LEGACY_SDD_C3;
-USE SCHEMA BSPOC;
+USE SCHEMA ED_UPLOADS;
 
 -- ---------------------------------------------------------------------
 -- 1. Paramétrage
 -- ---------------------------------------------------------------------
-CREATE TABLE IF NOT EXISTS BD_LEGACY_SDD_C3.BSPOC.META_CHARGEMENT_FICHIER (
+CREATE TABLE IF NOT EXISTS META_CHARGEMENT_FICHIER (
     ID_REGLE         NUMBER(38,0) AUTOINCREMENT START 1 INCREMENT 1 ORDER,
     -- Obligatoire : quels fichiers, vers quelle table
     NOM_STAGE        VARCHAR(300)  NOT NULL,          -- BD.SCHEMA.STAGE (sans @)
     PATTERN_FICHIER  VARCHAR(500)  NOT NULL,          -- regex du chemin relatif au stage (correspondance complète)
     TABLE_CIBLE      VARCHAR(300)  NOT NULL,          -- TABLE, SCHEMA.TABLE ou BD.SCHEMA.TABLE
-                                                      --   (BD par défaut : BD_LEGACY_SDD_C3, schéma par défaut : BSPOC)
+                                                      --   (BD par défaut : base courante, BD_LEGACY_SDD_C3 ; schéma par défaut : ED_UPLOADS)
     -- Facultatif : valeurs par défaut adaptées au cas courant
     SEPARATEUR       VARCHAR(5)    DEFAULT ';',       -- caractère, ou TAB
     LIGNE_ENTETE     NUMBER(5,0)   DEFAULT 1,         -- numéro de la ligne d'en-tête (3 = deux lignes de titre puis l'en-tête)
@@ -59,7 +59,7 @@ CREATE TABLE IF NOT EXISTS BD_LEGACY_SDD_C3.BSPOC.META_CHARGEMENT_FICHIER (
 -- ---------------------------------------------------------------------
 -- 2. Logs
 -- ---------------------------------------------------------------------
-CREATE TABLE IF NOT EXISTS BD_LEGACY_SDD_C3.BSPOC.LOG_CHARGEMENT_FICHIER (
+CREATE TABLE IF NOT EXISTS LOG_CHARGEMENT_FICHIER (
     ID_EXECUTION               VARCHAR(36),
     ID_REGLE                   NUMBER(38,0),
     STAGE                      VARCHAR(300),
@@ -68,6 +68,7 @@ CREATE TABLE IF NOT EXISTS BD_LEGACY_SDD_C3.BSPOC.LOG_CHARGEMENT_FICHIER (
     FICHIER_CONVERTI           VARCHAR(1000),     -- XLSX : CSV produit (supprimé en fin d'appel)
     TABLE_CIBLE                VARCHAR(500),
     MODE_CHARGEMENT            VARCHAR(20),
+    MODE_SIMULATION            BOOLEAN,           -- TRUE : appel en simulation (P_DRY_RUN), rien n'est écrit
     STATUT                     VARCHAR(30),       -- voir docs/MECANISME.md
     NB_COLONNES_FICHIER        NUMBER(38,0),
     NB_COLONNES_TABLE          NUMBER(38,0),      -- colonnes métier de la table (hors colonnes techniques)
@@ -86,8 +87,10 @@ CREATE TABLE IF NOT EXISTS BD_LEGACY_SDD_C3.BSPOC.LOG_CHARGEMENT_FICHIER (
     DT_DEBUT                   TIMESTAMP_NTZ,
     DT_FIN                     TIMESTAMP_NTZ
 );
+-- Table créée avant l'ajout de MODE_SIMULATION (ou recopiée depuis BSPOC par sql/00) : colonne ajoutée
+ALTER TABLE ED_UPLOADS.LOG_CHARGEMENT_FICHIER ADD COLUMN IF NOT EXISTS MODE_SIMULATION BOOLEAN;
 
-CREATE TABLE IF NOT EXISTS BD_LEGACY_SDD_C3.BSPOC.LOG_CHARGEMENT_ERREUR (
+CREATE TABLE IF NOT EXISTS LOG_CHARGEMENT_ERREUR (
     ID_ANOMALIE                NUMBER(38,0) AUTOINCREMENT START 1 INCREMENT 1 ORDER,
     ID_EXECUTION               VARCHAR(36),
     ID_REGLE                   NUMBER(38,0),
@@ -107,7 +110,7 @@ CREATE TABLE IF NOT EXISTS BD_LEGACY_SDD_C3.BSPOC.LOG_CHARGEMENT_ERREUR (
 -- ---------------------------------------------------------------------
 -- 2 bis. Vue de synthèse par appel (remplace l'ancienne table LOG_CHARGEMENT_EXECUTION)
 -- ---------------------------------------------------------------------
-CREATE OR REPLACE VIEW BD_LEGACY_SDD_C3.BSPOC.V_CHARGEMENT_EXECUTION AS
+CREATE OR REPLACE VIEW V_CHARGEMENT_EXECUTION AS
 SELECT ID_EXECUTION,
        MIN(DT_DEBUT)                                                  AS DT_DEBUT,
        MAX(DT_FIN)                                                    AS DT_FIN,
@@ -122,18 +125,22 @@ SELECT ID_EXECUTION,
        COUNT_IF(STATUT = 'A_CHARGER')                                 AS NB_FICHIERS_A_CHARGER,
        COALESCE(SUM(NB_AVERTISSEMENTS), 0)                            AS NB_AVERTISSEMENTS,
        COALESCE(SUM(NB_LIGNES_TABLE_FINALE), 0)                       AS NB_LIGNES_CHARGEES,
+       -- Simulation : colonne MODE_SIMULATION ; pour l'historique sans cette colonne, présence de fichiers A_CHARGER
+       BOOLOR_AGG(COALESCE(MODE_SIMULATION, FALSE)) OR COUNT_IF(STATUT = 'A_CHARGER') > 0 AS MODE_SIMULATION,
+       -- Mêmes règles que le statut rendu à Airflow par SP_CHARGER_FICHIERS
        CASE
-           WHEN COUNT_IF(STATUT = 'EN_COURS') > 0                                  THEN 'EN_COURS'
-           WHEN COUNT_IF(STATUT = 'A_CHARGER') > 0
-                AND COUNT_IF(STATUT IN ('ERREUR', 'NON_RECONNU', 'AMBIGU')) = 0     THEN 'SIMULATION_OK'
-           WHEN COUNT_IF(STATUT = 'A_CHARGER') > 0                                 THEN 'SIMULATION_KO'
+           -- VALIDE : fichier contrôlé, pas encore écrit en table finale
+           WHEN COUNT_IF(STATUT IN ('EN_COURS', 'VALIDE')) > 0                     THEN 'EN_COURS'
+           WHEN (BOOLOR_AGG(COALESCE(MODE_SIMULATION, FALSE)) OR COUNT_IF(STATUT = 'A_CHARGER') > 0)
+                AND COUNT_IF(STATUT IN ('ERREUR', 'NON_RECONNU', 'AMBIGU', 'ANNULE')) = 0 THEN 'SIMULATION_OK'
+           WHEN BOOLOR_AGG(COALESCE(MODE_SIMULATION, FALSE)) OR COUNT_IF(STATUT = 'A_CHARGER') > 0 THEN 'SIMULATION_KO'
            WHEN COUNT_IF(STATUT IN ('ERREUR', 'NON_RECONNU', 'AMBIGU', 'ANNULE')) = 0
                 AND COALESCE(SUM(NB_AVERTISSEMENTS), 0) > 0                         THEN 'SUCCES_AVEC_AVERTISSEMENTS'
            WHEN COUNT_IF(STATUT IN ('ERREUR', 'NON_RECONNU', 'AMBIGU', 'ANNULE')) = 0 THEN 'SUCCES'
            WHEN COUNT_IF(STATUT IN ('CHARGE', 'CHARGE_AVEC_AVERTISSEMENT')) = 0    THEN 'ECHEC'
            ELSE 'PARTIEL'
        END                                                            AS STATUT
-  FROM BD_LEGACY_SDD_C3.BSPOC.LOG_CHARGEMENT_FICHIER
+  FROM ED_UPLOADS.LOG_CHARGEMENT_FICHIER
  GROUP BY ID_EXECUTION;
 
 -- ---------------------------------------------------------------------
@@ -141,7 +148,7 @@ SELECT ID_EXECUTION,
 -- ---------------------------------------------------------------------
 -- Nom de colonne normalisé : majuscules, sans accent, caractères spéciaux -> _, préfixe C_ s'il commence
 -- par un chiffre. Appliqué des deux côtés (en-tête du fichier et colonnes de la table) pour les comparer.
-CREATE OR REPLACE FUNCTION BD_LEGACY_SDD_C3.BSPOC.FN_CHGT_NORMALISER_NOM(P_NOM VARCHAR)
+CREATE OR REPLACE FUNCTION FN_CHGT_NORMALISER_NOM(P_NOM VARCHAR)
 RETURNS VARCHAR
 AS
 $$
@@ -161,7 +168,7 @@ $$
 $$;
 
 -- Texte -> littéral SQL sûr ('abc' ; les ' sont doublés, les \ échappés). NULL -> mot clé NULL.
-CREATE OR REPLACE FUNCTION BD_LEGACY_SDD_C3.BSPOC.FN_CHGT_LITTERAL(P_TEXTE VARCHAR)
+CREATE OR REPLACE FUNCTION FN_CHGT_LITTERAL(P_TEXTE VARCHAR)
 RETURNS VARCHAR
 AS
 $$
@@ -170,7 +177,7 @@ $$
 $$;
 
 -- Type SQL complet à partir des colonnes d'INFORMATION_SCHEMA.COLUMNS
-CREATE OR REPLACE FUNCTION BD_LEGACY_SDD_C3.BSPOC.FN_CHGT_TYPE_SQL(
+CREATE OR REPLACE FUNCTION FN_CHGT_TYPE_SQL(
     P_DATA_TYPE VARCHAR, P_LONGUEUR NUMBER, P_PRECISION NUMBER, P_ECHELLE NUMBER, P_PRECISION_DATE NUMBER)
 RETURNS VARCHAR
 AS
@@ -188,7 +195,7 @@ $$
 $$;
 
 -- Heure de Paris sans fuseau, utilisée pour toutes les dates des logs
-CREATE OR REPLACE FUNCTION BD_LEGACY_SDD_C3.BSPOC.FN_CHGT_MAINTENANT()
+CREATE OR REPLACE FUNCTION FN_CHGT_MAINTENANT()
 RETURNS TIMESTAMP_NTZ
 AS
 $$

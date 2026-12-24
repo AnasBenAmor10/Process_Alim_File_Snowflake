@@ -2,6 +2,16 @@
 
 ## Version 3 (branche feature/simplification-table-parametres)
 
+**Schéma ED_UPLOADS**
+- Tout le mécanisme passe de `BD_LEGACY_SDD_C3.BSPOC` à `BD_LEGACY_SDD_C3.ED_UPLOADS` : table de règles, logs, vue, fonctions, procédures, tables temporaires de session. Une `TABLE_CIBLE` sans schéma va désormais dans `ED_UPLOADS`.
+- La base n'est écrite que dans les `USE DATABASE` / `USE SCHEMA` en tête de chaque script ; les `CREATE` portent le nom seul ; le code des procédures préfixe par le schéma seul (`ED_UPLOADS.xxx`). La session qui appelle (Airflow) doit donc avoir `BD_LEGACY_SDD_C3` comme base courante ; une `TABLE_CIBLE` sans base est complétée avec la base courante.
+- `sql/00_reprise_depuis_bspoc.sql` (remplace `sql/00_migration_v2_vers_v3.sql`) : recrée la table de règles dans `ED_UPLOADS` et y recopie les règles de `BSPOC` (V2 convertie ou V3 copiée, mêmes `ID_REGLE`, schéma des tables cibles gardé en clair), clone l'historique `LOG_CHARGEMENT_FICHIER`. Rien n'est supprimé dans `BSPOC`.
+
+**Vue V_CHARGEMENT_EXECUTION fiabilisée**
+- Erreur imprévue dans `SP_CHARGER_FICHIERS` : les fichiers de l'appel encore `EN_COURS` ou `VALIDE` passent en `ERREUR` avec le message de l'erreur (l'appel ne reste plus « en cours » pour toujours).
+- Un fichier `VALIDE` compte comme `EN_COURS` dans la vue.
+- Nouvelle colonne `MODE_SIMULATION` dans `LOG_CHARGEMENT_FICHIER`, remplie par l'appel : la vue rend `SIMULATION_OK` / `SIMULATION_KO` comme le JSON envoyé à Airflow, y compris pour une simulation entièrement refusée.
+
 **Table de règles plus simple**
 - `META_CHARGEMENT_FICHIER` passe de 32 à 12 colonnes, dont 3 obligatoires (`NOM_STAGE`, `PATTERN_FICHIER`, `TABLE_CIBLE`). Le cas courant se déclare en une ligne de 3 valeurs.
 - `TABLE_CIBLE` accepte `TABLE`, `SCHEMA.TABLE` ou `BD.SCHEMA.TABLE` (remplace `BASE_CIBLE`, `SCHEMA_CIBLE`, `TABLE_CIBLE`).
@@ -19,12 +29,12 @@
 - `SP_CHGT_NETTOYER_CONVERSIONS` remplace le nettoyage des CSV issus des XLSX écrit deux fois dans `SP_CHARGER_FICHIERS`.
 
 **Migration**
-- `sql/00_migration_v2_vers_v3.sql` : renomme l'ancienne table en `META_CHARGEMENT_FICHIER_V2`, crée la nouvelle et reprend les règles avec les mêmes `ID_REGLE`.
+- Reprise des règles V2 : voir `sql/00_reprise_depuis_bspoc.sql` ci-dessus.
 - `sql/06_migration_v1_vers_v2.sql` renommé `sql/06_migration_v1.sql` et adapté à la nouvelle table.
 
 **3 tables au lieu de 4**
 - `LOG_CHARGEMENT_EXECUTION` est supprimée : la vue `V_CHARGEMENT_EXECUTION` donne le bilan de chaque appel (comptes de fichiers, lignes chargées, durée, statut), calculé depuis `LOG_CHARGEMENT_FICHIER`. `SP_CHARGER_FICHIERS` n'écrit plus de ligne par appel.
-- Ce qui n'est plus gardé : utilisateur, rôle, entrepôt et paramètres de l'appel ; la trace d'un appel qui échoue avant le premier fichier ; les appels sans fichier (`AUCUN_FICHIER`, encore dans le JSON rendu). Une simulation dont tous les fichiers sont refusés ressort `ECHEC` dans la vue et `SIMULATION_KO` dans le JSON.
+- Ce qui n'est plus gardé : utilisateur, rôle, entrepôt et paramètres de l'appel ; la trace d'un appel qui échoue avant le premier fichier ; les appels sans fichier (`AUCUN_FICHIER`, encore dans le JSON rendu).
 - Une table `LOG_CHARGEMENT_EXECUTION` déjà créée n'est pas supprimée par les scripts : elle reste consultable et peut être supprimée à la main.
 
 Procédures de contrôle, appel Airflow, paramètres et JSON rendu de `SP_CHARGER_FICHIERS` inchangés.

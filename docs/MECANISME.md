@@ -41,6 +41,10 @@ Principes :
 
 ## 2. Objets
 
+Tous les objets sont dans le schéma `ED_UPLOADS` de `BD_LEGACY_SDD_C3`.
+
+**Noms des objets.** Chaque script commence par `USE DATABASE BD_LEGACY_SDD_C3; USE SCHEMA ED_UPLOADS;` : c'est le seul endroit où la base apparaît. Les `CREATE` portent le nom seul (`CREATE TABLE IF NOT EXISTS META_CHARGEMENT_FICHIER`). Dans le code des procédures, les objets sont préfixés par le schéma seul (`ED_UPLOADS.META_CHARGEMENT_FICHIER`). Les procédures tournent avec les droits de l'appelant : **la session qui les appelle doit avoir `BD_LEGACY_SDD_C3` comme base courante** (connexion Airflow avec `database = BD_LEGACY_SDD_C3`, ou `USE DATABASE` avant l'appel). Une `TABLE_CIBLE` sans base est complétée avec cette base courante.
+
 | Objet | Type | Rôle |
 | --- | --- | --- |
 | `META_CHARGEMENT_FICHIER` | table | Une ligne par règle : quel fichier va dans quelle table, et comment le lire |
@@ -64,7 +68,7 @@ Principes :
 | --- | --- | --- |
 | `NOM_STAGE` | obligatoire | Stage où arrive le fichier (`BASE.SCHEMA.STAGE`) |
 | `PATTERN_FICHIER` | obligatoire | Expression régulière sur le chemin du fichier dans le stage |
-| `TABLE_CIBLE` | obligatoire | `TABLE`, `SCHEMA.TABLE` ou `BASE.SCHEMA.TABLE` (base par défaut `BD_LEGACY_SDD_C3`, schéma par défaut `BSPOC`) |
+| `TABLE_CIBLE` | obligatoire | `TABLE`, `SCHEMA.TABLE` ou `BASE.SCHEMA.TABLE` (base par défaut : base courante de la session, `BD_LEGACY_SDD_C3` ; schéma par défaut `ED_UPLOADS` ; une table dans un autre schéma, par exemple celui lu par dbt, s'écrit `BSPOC.CLIENT`) |
 | `SEPARATEUR` | `;` | Séparateur de champs (`TAB` pour tabulation) |
 | `LIGNE_ENTETE` | `1` | Numéro de la ligne d'en-tête : `3` = deux lignes de titre puis l'en-tête ; `0` = pas d'en-tête (contrôle par position) |
 | `MODE_CHARGEMENT` | `OVERWRITE` | `OVERWRITE` (remplace le contenu) ou `APPEND` (ajoute) |
@@ -77,8 +81,8 @@ Principes :
 Exemple, cas courant :
 
 ```sql
-INSERT INTO BD_LEGACY_SDD_C3.BSPOC.META_CHARGEMENT_FICHIER (NOM_STAGE, PATTERN_FICHIER, TABLE_CIBLE)
-VALUES ('BD_LEGACY_SDD_C3.BSPOC.STG_CLIENT', 'clients_[0-9]{8}[.]csv', 'BSPOC.CLIENT');
+INSERT INTO ED_UPLOADS.META_CHARGEMENT_FICHIER (NOM_STAGE, PATTERN_FICHIER, TABLE_CIBLE)
+VALUES ('BD_LEGACY_SDD_C3.BSPOC.STG_CLIENT', 'clients_[0-9]{8}[.]csv', 'ED_UPLOADS.CLIENT');
 ```
 
 **Clés de `OPTIONS`** (toutes facultatives, en minuscules ou majuscules). Une clé inconnue, par exemple une faute de frappe, met le fichier en erreur `CONFIG_INVALIDE` au lieu d'être ignorée en silence.
@@ -196,9 +200,9 @@ Il n'y a plus de table de log par appel : `V_CHARGEMENT_EXECUTION` recalcule le 
 
 - les informations d'appel : utilisateur, rôle, entrepôt, paramètres reçus (liste des fichiers, `P_DRY_RUN`, `P_FORCER`...) ; l'historique des requêtes Snowflake (`QUERY_HISTORY`) reste la source pour les retrouver ;
 - la trace d'un appel qui échoue avant le premier fichier (liste illisible, erreur technique au départ) : aucune ligne n'est écrite, l'erreur n'est visible que côté Airflow ;
-- les appels sans aucun fichier (`AUCUN_FICHIER`) : ils n'apparaissent pas dans la vue (le JSON rendu à Airflow garde ce statut) ;
-- une simulation dont tous les fichiers sont refusés ressort `ECHEC` dans la vue (pas de fichier `A_CHARGER`), alors que le JSON rendu dit `SIMULATION_KO`.
-- après une erreur imprévue en cours d'appel, les fichiers déjà journalisés peuvent rester `EN_COURS` ou `VALIDE` : la vue montre alors l'appel `EN_COURS`.
+- les appels sans aucun fichier (`AUCUN_FICHIER`) : ils n'apparaissent pas dans la vue (le JSON rendu à Airflow garde ce statut).
+
+La vue suit les mêmes règles que le statut rendu à Airflow : un fichier `VALIDE` (contrôlé, pas encore écrit) compte comme `EN_COURS` ; la simulation se lit dans la colonne `MODE_SIMULATION` de `LOG_CHARGEMENT_FICHIER`, donc une simulation entièrement refusée ressort `SIMULATION_KO` ; après une erreur imprévue, `SP_CHARGER_FICHIERS` passe en `ERREUR` les fichiers de l'appel encore `EN_COURS` ou `VALIDE`, avec le message de l'erreur, avant de relancer l'erreur.
 
 
 **Comptes de lignes** dans `LOG_CHARGEMENT_FICHIER` : `NB_LIGNES_FICHIER` (lignes de données lues), `NB_LIGNES_VIDES`, `NB_LIGNES_REJETEES`, `NB_LIGNES_TABLE_TEMPORAIRE`, `NB_LIGNES_TABLE_FINALE`, `ECART_LIGNES`.
@@ -221,11 +225,11 @@ Le détail par fichier est dans `LOG_CHARGEMENT_FICHIER` (filtrer sur `ID_EXECUT
 
 La procédure s'exécute avec les droits de l'appelant (`EXECUTE AS CALLER`). Le rôle qui l'appelle a besoin de :
 
-- `USAGE` sur la base et le schéma `BD_LEGACY_SDD_C3.BSPOC`, et sur les procédures et fonctions ;
+- `USAGE` sur la base `BD_LEGACY_SDD_C3` et le schéma `ED_UPLOADS`, et sur les procédures et fonctions ; base courante de la session = `BD_LEGACY_SDD_C3` ;
 - `SELECT`, `INSERT`, `UPDATE` sur les trois tables `META_CHARGEMENT_FICHIER`, `LOG_CHARGEMENT_FICHIER`, `LOG_CHARGEMENT_ERREUR`, et `SELECT` sur la vue `V_CHARGEMENT_EXECUTION` ;
 - `USAGE` (stage externe) ou `READ` (stage interne) sur les stages de dépôt ;
 - pour les XLSX : `WRITE` en plus sur le stage où arrive le fichier, car le CSV converti y est écrit temporairement. Un stage externe en lecture seule ne convient pas pour les XLSX : la conversion échoue (`CONVERSION_XLSX`). Les CSV, eux, se chargent depuis n'importe quel stage lisible ;
-- `CREATE TEMPORARY TABLE` (inclus dans `CREATE TABLE`) sur `BSPOC` ;
+- `CREATE TEMPORARY TABLE` (inclus dans `CREATE TABLE`) sur `ED_UPLOADS` ;
 - `SELECT` et `INSERT` sur chaque table finale, et `CREATE TABLE` sur les schémas cibles si la création automatique est utilisée ;
 - l'usage des packages Anaconda (`openpyxl`) pour la procédure Python.
 
@@ -276,15 +280,17 @@ En fin de script, un appel commenté vérifie le comportement Airflow : avec `P_
 
 À relire après migration : les règles où `SKIP_HEADER > 1` (titre au-dessus de l'en-tête ou plusieurs en-têtes) et `NULL_IF`.
 
-## 11. Migration depuis la version 2 (table de règles de 32 colonnes)
+## 11. Reprise depuis l'ancien emplacement (schéma BSPOC)
 
-`sql/00_migration_v2_vers_v3.sql`, à lancer une fois **avant** `sql/01` :
+`sql/00_reprise_depuis_bspoc.sql`, à lancer une fois **avant** `sql/01`, si une version précédente tourne dans `BSPOC` :
 
-- renomme l'ancienne table en `META_CHARGEMENT_FICHIER_V2` (gardée) ;
-- crée la nouvelle table et reprend les règles avec les mêmes `ID_REGLE` ;
-- ne met dans `OPTIONS` que les réglages différents de la valeur par défaut ;
-- liste les règles V2 qui utilisaient un réglage devenu fixe (`CONTROLE_ORDRE_COLONNES`, `ACCEPTER_COLONNES_EN_PLUS`, `CREER_TABLE_SI_ABSENTE` à `FALSE`) ;
-- laisse en place l'ancienne table `LOG_CHARGEMENT_EXECUTION`, qui n'est plus alimentée (le bilan par appel est la vue `V_CHARGEMENT_EXECUTION`) ; elle peut être supprimée à la main.
+- crée `META_CHARGEMENT_FICHIER` dans `ED_UPLOADS` et recopie les règles avec les mêmes `ID_REGLE` : conversion si `BSPOC` a la V2 (32 colonnes), copie si elle a déjà les 12 colonnes (la requête 0 dit laquelle lancer) ;
+- en V2, ne met dans `OPTIONS` que les réglages différents de la valeur par défaut, et liste les règles qui utilisaient un réglage devenu fixe ;
+- les règles reprises gardent leur schéma en clair (`BSPOC.CLIENT`) : les données continuent d'aller au même endroit ; seule une `TABLE_CIBLE` sans schéma va dans `ED_UPLOADS` ;
+- recopie l'historique `LOG_CHARGEMENT_FICHIER` par `CLONE`, pour que `DEJA_CHARGE` (mode `APPEND`) continue de fonctionner ; l'historique des anomalies reste lisible dans `BSPOC` ;
+- **ne supprime rien dans `BSPOC`** : les commandes de nettoyage sont en commentaire en fin de script.
+
+Après déploiement, l'appel Airflow devient `ED_UPLOADS.SP_CHARGER_FICHIERS` (base courante `BD_LEGACY_SDD_C3`).
 
 ## 12. Limites connues
 
@@ -313,4 +319,5 @@ Le SQL a été relu et analysé syntaxiquement (analyseur sqlglot, dialecte Snow
 - `EXECUTE IMMEDIATE $variable` et appel de procédure anonyme avec argument dans `tests/01`.
 - fichiers avec BOM UTF-8 et en-tête contenant un séparateur entre guillemets.
 - lecture de `OPTIONS` (`OBJECT_AGG` sur `FLATTEN`, clés mises en minuscules) et liste des problèmes de règle (`CONFIG_INVALIDE`, test 20) ;
-- insertion des `ID_REGLE` repris dans la colonne `AUTOINCREMENT` par `sql/00_migration_v2_vers_v3.sql`.
+- insertion des `ID_REGLE` repris dans la colonne `AUTOINCREMENT` par `sql/00_reprise_depuis_bspoc.sql`, et `CLONE` de `LOG_CHARGEMENT_FICHIER` ;
+- résolution des noms `ED_UPLOADS.xxx` dans les procédures avec la base courante de la session Airflow.

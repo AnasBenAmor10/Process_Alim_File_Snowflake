@@ -17,12 +17,14 @@
 --   8. Insertion des lignes converties dans TMP_CHGT_CIBLE
 --   9. Journalisation : LOG_CHARGEMENT_FICHIER (statut VALIDE ou ERREUR) et LOG_CHARGEMENT_ERREUR
 --
--- Tables de session utilisées (TEMPORARY, dans BD_LEGACY_SDD_C3.BSPOC) :
+-- Tables de session utilisées (TEMPORARY, dans ED_UPLOADS) :
 --   TMP_CHGT_COLONNES_CIBLE (préparée par l'orchestrateur), TMP_CHGT_CIBLE,
 --   TMP_CHGT_BRUT, TMP_CHGT_COLONNES_FICHIER, TMP_CHGT_MAPPING, TMP_CHGT_INFERENCE, TMP_CHGT_ANOMALIES
 -- Sortie : VARIANT {statut, nb_lignes_fichier, nb_lignes_table_temporaire, nb_erreurs, nb_avertissements}
 -- =====================================================================
-CREATE OR REPLACE PROCEDURE BD_LEGACY_SDD_C3.BSPOC.SP_CHGT_PREPARER_FICHIER(
+USE DATABASE BD_LEGACY_SDD_C3;
+USE SCHEMA ED_UPLOADS;
+CREATE OR REPLACE PROCEDURE SP_CHGT_PREPARER_FICHIER(
     P_ID_EXECUTION VARCHAR,
     P_ID_REGLE     NUMBER,
     P_STAGE        VARCHAR,   -- BD.SCHEMA.STAGE (sans @)
@@ -110,7 +112,7 @@ DECLARE
     v_nom_court         VARCHAR;
     v_max_pos           INTEGER;
 BEGIN
-    CREATE OR REPLACE TEMPORARY TABLE BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_ANOMALIES (
+    CREATE OR REPLACE TEMPORARY TABLE ED_UPLOADS.TMP_CHGT_ANOMALIES (
         NIVEAU VARCHAR, CODE_ANOMALIE VARCHAR, COLONNE VARCHAR, NB_LIGNES NUMBER,
         NUMERO_LIGNE NUMBER, EXEMPLE_VALEUR VARCHAR, MESSAGE VARCHAR);
 
@@ -167,13 +169,13 @@ BEGIN
       INTO :v_format_regle, :v_sep, :v_encl, :v_encodage, :v_avec_entete, :v_nb_ignore, :v_feuille,
            :v_trim, :v_valeurs_null, :v_sep_dec, :v_fmt_date, :v_fmt_ts, :v_mode, :v_typage,
            :v_accepte_vide, :v_seuil_rejet, :v_config_ko
-      FROM BD_LEGACY_SDD_C3.BSPOC.META_CHARGEMENT_FICHIER r,
+      FROM ED_UPLOADS.META_CHARGEMENT_FICHIER r,
            (SELECT COALESCE(OBJECT_AGG(LOWER(f.KEY), f.VALUE), OBJECT_CONSTRUCT()) AS OPT,
                    LISTAGG(IFF(LOWER(f.KEY) IN ('encodage', 'delimiteur_texte', 'valeurs_null', 'separateur_decimal',
                                                 'format_date', 'format_timestamp', 'supprimer_espaces', 'lignes_a_ignorer',
                                                 'accepter_fichier_vide', 'seuil_lignes_rejetees', 'typage_creation', 'format'),
                                NULL, f.KEY), ', ') AS INCONNUES
-              FROM BD_LEGACY_SDD_C3.BSPOC.META_CHARGEMENT_FICHIER r2,
+              FROM ED_UPLOADS.META_CHARGEMENT_FICHIER r2,
                    LATERAL FLATTEN(INPUT => r2.OPTIONS) f
              WHERE r2.ID_REGLE = :P_ID_REGLE
                AND IS_OBJECT(r2.OPTIONS)) o
@@ -189,20 +191,20 @@ BEGIN
                     ELSE 'CSV'
                 END;
 
-    INSERT INTO BD_LEGACY_SDD_C3.BSPOC.LOG_CHARGEMENT_FICHIER
+    INSERT INTO ED_UPLOADS.LOG_CHARGEMENT_FICHIER
         (ID_EXECUTION, ID_REGLE, STAGE, NOM_FICHIER, FORMAT_FICHIER, TABLE_CIBLE, MODE_CHARGEMENT,
          STATUT, NB_ERREURS, NB_AVERTISSEMENTS, TABLE_CREEE, DT_DEBUT)
     SELECT :P_ID_EXECUTION, :P_ID_REGLE, :P_STAGE, :P_FICHIER, :v_format, :P_TABLE_CIBLE, :v_mode,
-           'EN_COURS', 0, 0, FALSE, BD_LEGACY_SDD_C3.BSPOC.FN_CHGT_MAINTENANT();
+           'EN_COURS', 0, 0, FALSE, ED_UPLOADS.FN_CHGT_MAINTENANT();
 
     BEGIN
         IF (v_config_ko IS NOT NULL) THEN
-            INSERT INTO BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_ANOMALIES (NIVEAU, CODE_ANOMALIE, MESSAGE)
+            INSERT INTO ED_UPLOADS.TMP_CHGT_ANOMALIES (NIVEAU, CODE_ANOMALIE, MESSAGE)
             SELECT 'ERREUR', 'CONFIG_INVALIDE', 'Regle ' || :P_ID_REGLE || ' de META_CHARGEMENT_FICHIER : ' || :v_config_ko;
             RAISE e_bloquant;
         END IF;
         IF (v_format = 'XLS') THEN
-            INSERT INTO BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_ANOMALIES (NIVEAU, CODE_ANOMALIE, MESSAGE)
+            INSERT INTO ED_UPLOADS.TMP_CHGT_ANOMALIES (NIVEAU, CODE_ANOMALIE, MESSAGE)
             VALUES ('ERREUR', 'FORMAT_NON_SUPPORTE',
                     'Format XLS (Excel 97-2003) non pris en charge : enregistrer le fichier en XLSX ou CSV');
             RAISE e_bloquant;
@@ -221,7 +223,7 @@ BEGIN
             v_chemin_source := '@' || P_STAGE || '/' || P_FICHIER;
             v_chemin_csv    := '@' || v_stage_lu || '/' || v_fichier_lu;
             BEGIN
-                CALL BD_LEGACY_SDD_C3.BSPOC.SP_CHGT_CONVERTIR_XLSX_EN_CSV(:v_chemin_source, :v_chemin_csv, :v_feuille);
+                CALL ED_UPLOADS.SP_CHGT_CONVERTIR_XLSX_EN_CSV(:v_chemin_source, :v_chemin_csv, :v_feuille);
                 SELECT $1 INTO :v_res_conv FROM TABLE(RESULT_SCAN(LAST_QUERY_ID()));
             EXCEPTION
                 WHEN OTHER THEN
@@ -229,7 +231,7 @@ BEGIN
                     v_err   := SQLERRM;
             END;
             IF (v_echec) THEN
-                INSERT INTO BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_ANOMALIES (NIVEAU, CODE_ANOMALIE, MESSAGE)
+                INSERT INTO ED_UPLOADS.TMP_CHGT_ANOMALIES (NIVEAU, CODE_ANOMALIE, MESSAGE)
                 SELECT 'ERREUR', 'CONVERSION_XLSX', 'Conversion XLSX -> CSV en echec : ' || :v_err;
                 RAISE e_bloquant;
             END IF;
@@ -246,15 +248,15 @@ BEGIN
         --    => le nombre de champs de chaque ligne reste mesurable.
         --    K colonnes lues ; si la colonne K est remplie, le fichier en a plus : on relit avec K x 4.
         -- -------------------------------------------------------------
-        SELECT 'TYPE = CSV FIELD_DELIMITER = ' || BD_LEGACY_SDD_C3.BSPOC.FN_CHGT_LITTERAL(:v_sep)
-            || ' FIELD_OPTIONALLY_ENCLOSED_BY = ' || IFF(:v_encl IS NULL, 'NONE', BD_LEGACY_SDD_C3.BSPOC.FN_CHGT_LITTERAL(:v_encl))
+        SELECT 'TYPE = CSV FIELD_DELIMITER = ' || ED_UPLOADS.FN_CHGT_LITTERAL(:v_sep)
+            || ' FIELD_OPTIONALLY_ENCLOSED_BY = ' || IFF(:v_encl IS NULL, 'NONE', ED_UPLOADS.FN_CHGT_LITTERAL(:v_encl))
             || ' SKIP_HEADER = 0 EMPTY_FIELD_AS_NULL = FALSE NULL_IF = () ERROR_ON_COLUMN_COUNT_MISMATCH = FALSE'
             || ' ESCAPE = NONE ESCAPE_UNENCLOSED_FIELD = NONE TRIM_SPACE = ' || IFF(:v_trim, 'TRUE', 'FALSE')
-            || ' ENCODING = ' || BD_LEGACY_SDD_C3.BSPOC.FN_CHGT_LITTERAL(:v_encodage)
+            || ' ENCODING = ' || ED_UPLOADS.FN_CHGT_LITTERAL(:v_encodage)
           INTO :v_ff;
 
         SELECT GREATEST(COUNT_IF(NOT TECHNIQUE) + 20, 50) INTO :v_k
-          FROM BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_COLONNES_CIBLE;
+          FROM ED_UPLOADS.TMP_CHGT_COLONNES_CIBLE;
 
         WHILE (NOT v_k_ok) DO
             SELECT LISTAGG('C' || f.VALUE::INT, ', ')            WITHIN GROUP (ORDER BY f.VALUE::INT),
@@ -263,13 +265,13 @@ BEGIN
               INTO :v_cols, :v_def, :v_sel
               FROM TABLE(FLATTEN(INPUT => ARRAY_GENERATE_RANGE(1, :v_k + 1))) f;
 
-            v_sql := 'CREATE OR REPLACE TEMPORARY TABLE BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_BRUT '
+            v_sql := 'CREATE OR REPLACE TEMPORARY TABLE ED_UPLOADS.TMP_CHGT_BRUT '
                   || '(NUM_LIGNE NUMBER, NB_CHAMPS NUMBER, EST_VIDE BOOLEAN, ' || v_def || ')';
             EXECUTE IMMEDIATE :v_sql;
 
-            SELECT 'COPY INTO BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_BRUT (NUM_LIGNE, ' || :v_cols || ') '
+            SELECT 'COPY INTO ED_UPLOADS.TMP_CHGT_BRUT (NUM_LIGNE, ' || :v_cols || ') '
                 || 'FROM (SELECT METADATA$FILE_ROW_NUMBER, ' || :v_sel || ' FROM @' || :v_stage_lu || ' t) '
-                || 'FILES = (' || BD_LEGACY_SDD_C3.BSPOC.FN_CHGT_LITTERAL(:v_fichier_lu) || ') '
+                || 'FILES = (' || ED_UPLOADS.FN_CHGT_LITTERAL(:v_fichier_lu) || ') '
                 || 'FILE_FORMAT = (' || :v_ff || ') ON_ERROR = CONTINUE FORCE = TRUE'
               INTO :v_sql;
 
@@ -287,19 +289,19 @@ BEGIN
                     v_err   := SQLERRM;
             END;
             IF (v_echec) THEN
-                INSERT INTO BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_ANOMALIES (NIVEAU, CODE_ANOMALIE, MESSAGE)
+                INSERT INTO ED_UPLOADS.TMP_CHGT_ANOMALIES (NIVEAU, CODE_ANOMALIE, MESSAGE)
                 SELECT 'ERREUR', 'LECTURE_FICHIER',
                        'Lecture du fichier impossible (absent du stage, vide ou format illisible) : ' || :v_err;
                 RAISE e_bloquant;
             END IF;
 
-            v_sql := 'SELECT COUNT(*) FROM BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_BRUT WHERE C' || v_k || ' IS NOT NULL';
+            v_sql := 'SELECT COUNT(*) FROM ED_UPLOADS.TMP_CHGT_BRUT WHERE C' || v_k || ' IS NOT NULL';
             EXECUTE IMMEDIATE :v_sql;
             SELECT $1 INTO :v_n FROM TABLE(RESULT_SCAN(LAST_QUERY_ID()));
             IF (v_n = 0) THEN
                 v_k_ok := TRUE;
             ELSEIF (v_k >= 3200) THEN
-                INSERT INTO BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_ANOMALIES (NIVEAU, CODE_ANOMALIE, MESSAGE)
+                INSERT INTO ED_UPLOADS.TMP_CHGT_ANOMALIES (NIVEAU, CODE_ANOMALIE, MESSAGE)
                 SELECT 'ERREUR', 'TROP_DE_COLONNES', 'Plus de ' || :v_k || ' champs sur une ligne : separateur probablement errone';
                 RAISE e_bloquant;
             ELSE
@@ -307,7 +309,7 @@ BEGIN
             END IF;
         END WHILE;
 
-        v_sql := 'UPDATE BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_BRUT SET NB_CHAMPS = ARRAY_SIZE(ARRAY_CONSTRUCT_COMPACT(' || v_cols || ')), '
+        v_sql := 'UPDATE ED_UPLOADS.TMP_CHGT_BRUT SET NB_CHAMPS = ARRAY_SIZE(ARRAY_CONSTRUCT_COMPACT(' || v_cols || ')), '
               || 'EST_VIDE = (ARRAY_TO_STRING(ARRAY_CONSTRUCT_COMPACT(' || v_cols || '), '''') = '''')';
         EXECUTE IMMEDIATE :v_sql;
 
@@ -318,11 +320,11 @@ BEGIN
         SELECT COUNT_IF(NUM_LIGNE > :v_nb_ignore AND EST_VIDE),
                COUNT_IF(NUM_LIGNE > :v_nb_ignore AND NOT EST_VIDE)
           INTO :v_nb_lignes_vides, :v_nb_donnees
-          FROM BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_BRUT;
+          FROM ED_UPLOADS.TMP_CHGT_BRUT;
         v_filtre := 'b.NUM_LIGNE > ' || v_nb_ignore || ' AND NOT b.EST_VIDE';
 
         IF (v_lignes_rejetees > 0) THEN
-            INSERT INTO BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_ANOMALIES
+            INSERT INTO ED_UPLOADS.TMP_CHGT_ANOMALIES
                 (NIVEAU, CODE_ANOMALIE, NB_LIGNES, NUMERO_LIGNE, MESSAGE)
             SELECT IFF(:v_lignes_rejetees > :v_seuil_rejet, 'ERREUR', 'AVERTISSEMENT'), 'LIGNES_REJETEES',
                    :v_lignes_rejetees, :v_ligne_erreur,
@@ -330,9 +332,9 @@ BEGIN
         END IF;
 
         IF (v_avec_entete) THEN
-            SELECT COUNT(*) INTO :v_n FROM BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_BRUT WHERE NUM_LIGNE = :v_nb_ignore;
+            SELECT COUNT(*) INTO :v_n FROM ED_UPLOADS.TMP_CHGT_BRUT WHERE NUM_LIGNE = :v_nb_ignore;
             IF (v_n = 0) THEN
-                INSERT INTO BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_ANOMALIES (NIVEAU, CODE_ANOMALIE, NUMERO_LIGNE, MESSAGE)
+                INSERT INTO ED_UPLOADS.TMP_CHGT_ANOMALIES (NIVEAU, CODE_ANOMALIE, NUMERO_LIGNE, MESSAGE)
                 SELECT 'ERREUR', 'ENTETE_ABSENTE', :v_nb_ignore,
                        'Ligne d''en-tete ' || :v_nb_ignore || ' absente : fichier vide ou plus court que LIGNE_ENTETE';
                 RAISE e_bloquant;
@@ -340,7 +342,7 @@ BEGIN
         END IF;
 
         IF (v_nb_donnees = 0) THEN
-            INSERT INTO BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_ANOMALIES (NIVEAU, CODE_ANOMALIE, NB_LIGNES, MESSAGE)
+            INSERT INTO ED_UPLOADS.TMP_CHGT_ANOMALIES (NIVEAU, CODE_ANOMALIE, NB_LIGNES, MESSAGE)
             SELECT IFF(:v_accepte_vide, 'AVERTISSEMENT', 'ERREUR'), 'FICHIER_VIDE', 0,
                    IFF(:v_accepte_vide,
                        'Aucune ligne de donnees : fichier accepte (options.accepter_fichier_vide = true)',
@@ -351,9 +353,9 @@ BEGIN
         END IF;
 
         IF (v_nb_lignes_vides > 0) THEN
-            INSERT INTO BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_ANOMALIES (NIVEAU, CODE_ANOMALIE, NB_LIGNES, NUMERO_LIGNE, MESSAGE)
+            INSERT INTO ED_UPLOADS.TMP_CHGT_ANOMALIES (NIVEAU, CODE_ANOMALIE, NB_LIGNES, NUMERO_LIGNE, MESSAGE)
             SELECT 'AVERTISSEMENT', 'LIGNES_VIDES', COUNT(*), MIN(NUM_LIGNE), 'Lignes sans aucune valeur, non chargees'
-              FROM BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_BRUT
+              FROM ED_UPLOADS.TMP_CHGT_BRUT
              WHERE NUM_LIGNE > :v_nb_ignore AND EST_VIDE;
         END IF;
 
@@ -363,37 +365,37 @@ BEGIN
         --    Sans en-tête : positions 1..N, N = nombre de champs le plus fréquent.
         -- -------------------------------------------------------------
         IF (v_avec_entete) THEN
-            v_sql := 'CREATE OR REPLACE TEMPORARY TABLE BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_COLONNES_FICHIER AS '
+            v_sql := 'CREATE OR REPLACE TEMPORARY TABLE ED_UPLOADS.TMP_CHGT_COLONNES_FICHIER AS '
                   || 'SELECT f.INDEX + 1 AS POS_FICHIER, f.VALUE::VARCHAR AS NOM_BRUT, '
-                  || 'BD_LEGACY_SDD_C3.BSPOC.FN_CHGT_NORMALISER_NOM(f.VALUE::VARCHAR) AS NOM_NORMALISE '
-                  || 'FROM BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_BRUT b, LATERAL FLATTEN(INPUT => ARRAY_CONSTRUCT_COMPACT(' || v_cols || ')) f '
+                  || 'ED_UPLOADS.FN_CHGT_NORMALISER_NOM(f.VALUE::VARCHAR) AS NOM_NORMALISE '
+                  || 'FROM ED_UPLOADS.TMP_CHGT_BRUT b, LATERAL FLATTEN(INPUT => ARRAY_CONSTRUCT_COMPACT(' || v_cols || ')) f '
                   || 'WHERE b.NUM_LIGNE = ' || v_nb_ignore;
             EXECUTE IMMEDIATE :v_sql;
             SELECT COUNT(*), MAX(IFF(NOM_NORMALISE IS NOT NULL, POS_FICHIER, NULL))
               INTO :v_nb_col_fichier, :v_nb_col_min
-              FROM BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_COLONNES_FICHIER;
+              FROM ED_UPLOADS.TMP_CHGT_COLONNES_FICHIER;
             IF (v_nb_col_min IS NULL) THEN
-                INSERT INTO BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_ANOMALIES (NIVEAU, CODE_ANOMALIE, NUMERO_LIGNE, MESSAGE)
+                INSERT INTO ED_UPLOADS.TMP_CHGT_ANOMALIES (NIVEAU, CODE_ANOMALIE, NUMERO_LIGNE, MESSAGE)
                 SELECT 'ERREUR', 'ENTETE_ABSENTE', :v_nb_ignore, 'La ligne d''en-tete ne contient aucun nom de colonne';
                 RAISE e_bloquant;
             END IF;
         ELSE
             SELECT MODE(NB_CHAMPS) INTO :v_nb_col_fichier
-              FROM BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_BRUT
+              FROM ED_UPLOADS.TMP_CHGT_BRUT
              WHERE NUM_LIGNE > :v_nb_ignore AND NOT EST_VIDE;
             v_nb_col_fichier := COALESCE(v_nb_col_fichier, 0);
             v_nb_col_min     := v_nb_col_fichier;
-            CREATE OR REPLACE TEMPORARY TABLE BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_COLONNES_FICHIER AS
+            CREATE OR REPLACE TEMPORARY TABLE ED_UPLOADS.TMP_CHGT_COLONNES_FICHIER AS
                 SELECT f.VALUE::INT AS POS_FICHIER, NULL::VARCHAR AS NOM_BRUT,
-                       BD_LEGACY_SDD_C3.BSPOC.FN_CHGT_NORMALISER_NOM('COL_' || LPAD(f.VALUE::INT, 3, '0')) AS NOM_NORMALISE
+                       ED_UPLOADS.FN_CHGT_NORMALISER_NOM('COL_' || LPAD(f.VALUE::INT, 3, '0')) AS NOM_NORMALISE
                 FROM TABLE(FLATTEN(INPUT => ARRAY_GENERATE_RANGE(1, :v_nb_col_fichier + 1))) f;
         END IF;
 
         -- Noms en double dans l'en-tête
-        INSERT INTO BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_ANOMALIES (NIVEAU, CODE_ANOMALIE, COLONNE, NUMERO_LIGNE, EXEMPLE_VALEUR, MESSAGE)
+        INSERT INTO ED_UPLOADS.TMP_CHGT_ANOMALIES (NIVEAU, CODE_ANOMALIE, COLONNE, NUMERO_LIGNE, EXEMPLE_VALEUR, MESSAGE)
         SELECT 'ERREUR', 'ENTETE_DOUBLON', NOM_NORMALISE, :v_nb_ignore, LISTAGG(NOM_BRUT, ' | '),
                'Colonne presente ' || COUNT(*) || ' fois dans l''en-tete (positions ' || LISTAGG(POS_FICHIER, ', ') || ')'
-          FROM BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_COLONNES_FICHIER
+          FROM ED_UPLOADS.TMP_CHGT_COLONNES_FICHIER
          WHERE NOM_NORMALISE IS NOT NULL
          GROUP BY NOM_NORMALISE
         HAVING COUNT(*) > 1;
@@ -402,29 +404,29 @@ BEGIN
         SELECT LISTAGG(
                    'SELECT ''AVERTISSEMENT'', ''COLONNE_SANS_NOM'', ''position ' || POS_FICHIER || ''', COUNT(*), MIN(b.NUM_LIGNE), '
                 || 'LEFT(MIN(b.C' || POS_FICHIER || '), 200), ''Colonne sans nom dans l''''en-tete : valeurs ignorees'' '
-                || 'FROM BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_BRUT b WHERE ' || :v_filtre
+                || 'FROM ED_UPLOADS.TMP_CHGT_BRUT b WHERE ' || :v_filtre
                 || ' AND NULLIF(b.C' || POS_FICHIER || ', '''') IS NOT NULL HAVING COUNT(*) > 0', ' UNION ALL ')
           INTO :v_union
-          FROM BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_COLONNES_FICHIER
+          FROM ED_UPLOADS.TMP_CHGT_COLONNES_FICHIER
          WHERE NOM_NORMALISE IS NULL AND :v_avec_entete;
         IF (v_union IS NOT NULL) THEN
-            v_sql := 'INSERT INTO BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_ANOMALIES '
+            v_sql := 'INSERT INTO ED_UPLOADS.TMP_CHGT_ANOMALIES '
                   || '(NIVEAU, CODE_ANOMALIE, COLONNE, NB_LIGNES, NUMERO_LIGNE, EXEMPLE_VALEUR, MESSAGE) ' || v_union;
             EXECUTE IMMEDIATE :v_sql;
         END IF;
 
         -- Lignes dont le nombre de champs ne correspond pas à l'en-tête (décalage de colonnes)
         IF (v_nb_donnees > 0) THEN
-            INSERT INTO BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_ANOMALIES (NIVEAU, CODE_ANOMALIE, NB_LIGNES, NUMERO_LIGNE, EXEMPLE_VALEUR, MESSAGE)
+            INSERT INTO ED_UPLOADS.TMP_CHGT_ANOMALIES (NIVEAU, CODE_ANOMALIE, NB_LIGNES, NUMERO_LIGNE, EXEMPLE_VALEUR, MESSAGE)
             SELECT 'ERREUR', 'LIGNES_MAL_FORMEES', COUNT(*), MIN(NUM_LIGNE), 'nb champs = ' || MIN(NB_CHAMPS) || ' a ' || MAX(NB_CHAMPS),
                    'Lignes dont le nombre de champs differe de l''en-tete (' || :v_nb_col_fichier || ' attendus)'
-              FROM BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_BRUT
+              FROM ED_UPLOADS.TMP_CHGT_BRUT
              WHERE NUM_LIGNE > :v_nb_ignore AND NOT EST_VIDE
                AND NB_CHAMPS NOT BETWEEN :v_nb_col_min AND :v_nb_col_fichier
             HAVING COUNT(*) > 0;
         END IF;
 
-        SELECT COUNT_IF(NIVEAU = 'ERREUR') INTO :v_n FROM BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_ANOMALIES;
+        SELECT COUNT_IF(NIVEAU = 'ERREUR') INTO :v_n FROM ED_UPLOADS.TMP_CHGT_ANOMALIES;
         IF (v_n > 0) THEN
             RAISE e_bloquant;
         END IF;
@@ -432,7 +434,7 @@ BEGIN
         -- -------------------------------------------------------------
         -- Gabarits de conversion texte -> type
         -- -------------------------------------------------------------
-        SELECT COALESCE(LISTAGG(BD_LEGACY_SDD_C3.BSPOC.FN_CHGT_LITTERAL(TRIM(s.VALUE::VARCHAR)), ', '), '')
+        SELECT COALESCE(LISTAGG(ED_UPLOADS.FN_CHGT_LITTERAL(TRIM(s.VALUE::VARCHAR)), ', '), '')
           INTO :v_liste_null
           FROM TABLE(SPLIT_TO_TABLE(:v_valeurs_null, '|')) s
          WHERE TRIM(s.VALUE::VARCHAR) <> '';
@@ -449,17 +451,17 @@ BEGIN
                    WHEN :v_fmt_date = 'AUTO'
                        THEN 'IFF(REGEXP_LIKE({v}, ''[0-9]+''), NULL, TRY_TO_DATE({v}))'
                    WHEN :v_format = 'XLSX'
-                       THEN 'COALESCE(TRY_TO_DATE({v}, ' || BD_LEGACY_SDD_C3.BSPOC.FN_CHGT_LITTERAL(:v_fmt_date)
+                       THEN 'COALESCE(TRY_TO_DATE({v}, ' || ED_UPLOADS.FN_CHGT_LITTERAL(:v_fmt_date)
                          || '), IFF(REGEXP_LIKE({v}, ''[0-9]+''), NULL, TRY_TO_DATE({v})))'
-                   ELSE 'TRY_TO_DATE({v}, ' || BD_LEGACY_SDD_C3.BSPOC.FN_CHGT_LITTERAL(:v_fmt_date) || ')'
+                   ELSE 'TRY_TO_DATE({v}, ' || ED_UPLOADS.FN_CHGT_LITTERAL(:v_fmt_date) || ')'
                END,
                CASE
                    WHEN :v_fmt_ts = 'AUTO'
                        THEN 'IFF(REGEXP_LIKE({v}, ''[0-9]+''), NULL, {f}({v}))'
                    WHEN :v_format = 'XLSX'
-                       THEN 'COALESCE({f}({v}, ' || BD_LEGACY_SDD_C3.BSPOC.FN_CHGT_LITTERAL(:v_fmt_ts)
+                       THEN 'COALESCE({f}({v}, ' || ED_UPLOADS.FN_CHGT_LITTERAL(:v_fmt_ts)
                          || '), IFF(REGEXP_LIKE({v}, ''[0-9]+''), NULL, {f}({v})))'
-                   ELSE '{f}({v}, ' || BD_LEGACY_SDD_C3.BSPOC.FN_CHGT_LITTERAL(:v_fmt_ts) || ')'
+                   ELSE '{f}({v}, ' || ED_UPLOADS.FN_CHGT_LITTERAL(:v_fmt_ts) || ')'
                END
           INTO :v_tpl_date, :v_tpl_ts;
 
@@ -467,9 +469,9 @@ BEGIN
         -- 6. Table finale absente (aucune structure connue) : structure définie par ce fichier
         --    Noms : en-tête normalisé (ou COL_001...). Types : VARCHAR, ou déduits (options.typage_creation = INFERE).
         -- -------------------------------------------------------------
-        SELECT COUNT(*) INTO :v_n FROM BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_COLONNES_CIBLE;
+        SELECT COUNT(*) INTO :v_n FROM ED_UPLOADS.TMP_CHGT_COLONNES_CIBLE;
         IF (v_n = 0) THEN
-            CREATE OR REPLACE TEMPORARY TABLE BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_INFERENCE
+            CREATE OR REPLACE TEMPORARY TABLE ED_UPLOADS.TMP_CHGT_INFERENCE
                 (POS NUMBER, TYPE_BASE VARCHAR, TYPE_SQL VARCHAR, ECH NUMBER);
 
             IF (v_typage = 'INFERE' AND v_nb_donnees > 0) THEN
@@ -485,13 +487,13 @@ BEGIN
                         || REPLACE(:v_tpl_date, '{v}', 'x.s') || ' AS d, '
                         || REPLACE(REPLACE(:v_tpl_ts, '{v}', 'x.s'), '{f}', 'TRY_TO_TIMESTAMP_NTZ') || ' AS t '
                         || 'FROM (SELECT ' || REPLACE(:v_tpl_src, '{v}', 'b.C' || POS_FICHIER) || ' AS s '
-                        || 'FROM BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_BRUT b WHERE ' || :v_filtre || ') x)',
+                        || 'FROM ED_UPLOADS.TMP_CHGT_BRUT b WHERE ' || :v_filtre || ') x)',
                            ' UNION ALL ')
                   INTO :v_union
-                  FROM BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_COLONNES_FICHIER
+                  FROM ED_UPLOADS.TMP_CHGT_COLONNES_FICHIER
                  WHERE (NOM_NORMALISE IS NOT NULL) AND POS_FICHIER <= :v_nb_col_min;
 
-                v_sql := 'INSERT INTO BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_INFERENCE (POS, TYPE_BASE, TYPE_SQL, ECH) '
+                v_sql := 'INSERT INTO ED_UPLOADS.TMP_CHGT_INFERENCE (POS, TYPE_BASE, TYPE_SQL, ECH) '
                       || 'SELECT POS, '
                       || 'CASE WHEN NB = 0 THEN ''TEXT'' WHEN NB_ENT + NB_DEC = NB THEN ''NUMBER'' WHEN NB_DATE = NB THEN ''DATE'' '
                       || 'WHEN NB_TS = NB THEN ''TIMESTAMP_NTZ'' WHEN NB_BOOL = NB THEN ''BOOLEAN'' ELSE ''TEXT'' END, '
@@ -504,28 +506,28 @@ BEGIN
                 EXECUTE IMMEDIATE :v_sql;
             END IF;
 
-            INSERT INTO BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_COLONNES_CIBLE
+            INSERT INTO ED_UPLOADS.TMP_CHGT_COLONNES_CIBLE
                 (POSITION, NOM_COLONNE, NOM_NORMALISE, TYPE_BASE, TYPE_SQL, LONGUEUR_MAX, NUM_PRECISION, NUM_SCALE,
                  NULLABLE, OBLIGATOIRE, TECHNIQUE, ALIMENTEE)
             SELECT ROW_NUMBER() OVER (ORDER BY f.POS_FICHIER), f.NOM_NORMALISE, f.NOM_NORMALISE,
                    COALESCE(i.TYPE_BASE, 'TEXT'), COALESCE(i.TYPE_SQL, 'VARCHAR'), NULL,
                    IFF(i.TYPE_BASE = 'NUMBER', 38, NULL), IFF(i.TYPE_BASE = 'NUMBER', i.ECH, NULL),
                    TRUE, TRUE, FALSE, FALSE
-              FROM BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_COLONNES_FICHIER f
-              LEFT JOIN BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_INFERENCE i ON i.POS = f.POS_FICHIER
+              FROM ED_UPLOADS.TMP_CHGT_COLONNES_FICHIER f
+              LEFT JOIN ED_UPLOADS.TMP_CHGT_INFERENCE i ON i.POS = f.POS_FICHIER
              WHERE f.NOM_NORMALISE IS NOT NULL
                AND f.POS_FICHIER <= :v_nb_col_min
                AND f.NOM_NORMALISE NOT IN ('NOM_FICHIER', 'NUM_LIGNE_FICHIER', 'ID_EXECUTION', 'DT_INSERT');
 
-            SELECT COALESCE(MAX(POSITION), 0) INTO :v_max_pos FROM BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_COLONNES_CIBLE;
+            SELECT COALESCE(MAX(POSITION), 0) INTO :v_max_pos FROM ED_UPLOADS.TMP_CHGT_COLONNES_CIBLE;
             IF (v_max_pos = 0) THEN
-                INSERT INTO BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_ANOMALIES (NIVEAU, CODE_ANOMALIE, MESSAGE)
+                INSERT INTO ED_UPLOADS.TMP_CHGT_ANOMALIES (NIVEAU, CODE_ANOMALIE, MESSAGE)
                 VALUES ('ERREUR', 'STRUCTURE_INDETERMINEE', 'Table absente et aucune colonne lisible dans le fichier pour la creer');
                 RAISE e_bloquant;
             END IF;
 
             -- Colonnes techniques des tables créées par le mécanisme
-            INSERT INTO BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_COLONNES_CIBLE
+            INSERT INTO ED_UPLOADS.TMP_CHGT_COLONNES_CIBLE
                 (POSITION, NOM_COLONNE, NOM_NORMALISE, TYPE_BASE, TYPE_SQL, LONGUEUR_MAX, NUM_PRECISION, NUM_SCALE,
                  NULLABLE, OBLIGATOIRE, TECHNIQUE, ALIMENTEE)
             SELECT :v_max_pos + v.ORDRE, v.NOM, v.NOM, v.TYPE_BASE, v.TYPE_SQL, NULL, NULL, NULL, TRUE, FALSE, TRUE, TRUE
@@ -536,36 +538,36 @@ BEGIN
 
             SELECT LISTAGG('"' || REPLACE(NOM_COLONNE, '"', '""') || '" ' || TYPE_SQL, ', ') WITHIN GROUP (ORDER BY POSITION)
               INTO :v_def
-              FROM BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_COLONNES_CIBLE;
-            v_sql := 'CREATE OR REPLACE TEMPORARY TABLE BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_CIBLE (' || v_def || ')';
+              FROM ED_UPLOADS.TMP_CHGT_COLONNES_CIBLE;
+            v_sql := 'CREATE OR REPLACE TEMPORARY TABLE ED_UPLOADS.TMP_CHGT_CIBLE (' || v_def || ')';
             EXECUTE IMMEDIATE :v_sql;
 
-            INSERT INTO BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_ANOMALIES (NIVEAU, CODE_ANOMALIE, MESSAGE)
+            INSERT INTO ED_UPLOADS.TMP_CHGT_ANOMALIES (NIVEAU, CODE_ANOMALIE, MESSAGE)
             SELECT 'INFO', 'STRUCTURE_DEFINIE',
                    'Table absente : structure definie a partir de ce fichier (' || COUNT_IF(NOT TECHNIQUE)
                    || ' colonnes, typage ' || :v_typage || ')'
-              FROM BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_COLONNES_CIBLE;
+              FROM ED_UPLOADS.TMP_CHGT_COLONNES_CIBLE;
         END IF;
 
-        SELECT COUNT_IF(NOT TECHNIQUE) INTO :v_nb_col_table FROM BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_COLONNES_CIBLE;
+        SELECT COUNT_IF(NOT TECHNIQUE) INTO :v_nb_col_table FROM ED_UPLOADS.TMP_CHGT_COLONNES_CIBLE;
 
         -- -------------------------------------------------------------
         -- 5 bis. Correspondance colonnes table <-> colonnes fichier
         --    Avec en-tête : par nom normalisé. Sans en-tête : par position.
         -- -------------------------------------------------------------
-        CREATE OR REPLACE TEMPORARY TABLE BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_MAPPING AS
+        CREATE OR REPLACE TEMPORARY TABLE ED_UPLOADS.TMP_CHGT_MAPPING AS
             SELECT c.POSITION AS POSITION_CIBLE, c.NOM_COLONNE, c.TYPE_BASE, c.TYPE_SQL, c.LONGUEUR_MAX,
                    c.NUM_PRECISION, c.NUM_SCALE, c.NULLABLE, f.POS_FICHIER,
                    NULL::VARCHAR AS EXPR_SRC, NULL::VARCHAR AS EXPR_CONV
               FROM (SELECT *, ROW_NUMBER() OVER (ORDER BY POSITION) AS RANG
-                      FROM BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_COLONNES_CIBLE
+                      FROM ED_UPLOADS.TMP_CHGT_COLONNES_CIBLE
                      WHERE NOT TECHNIQUE) c
-              JOIN BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_COLONNES_FICHIER f
+              JOIN ED_UPLOADS.TMP_CHGT_COLONNES_FICHIER f
                 ON IFF(:v_avec_entete, f.NOM_NORMALISE = c.NOM_NORMALISE, f.POS_FICHIER = c.RANG)
              WHERE f.POS_FICHIER <= :v_nb_col_fichier;
 
         -- Colonnes de la table absentes du fichier
-        INSERT INTO BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_ANOMALIES (NIVEAU, CODE_ANOMALIE, COLONNE, MESSAGE)
+        INSERT INTO ED_UPLOADS.TMP_CHGT_ANOMALIES (NIVEAU, CODE_ANOMALIE, COLONNE, MESSAGE)
         SELECT IFF(c.OBLIGATOIRE, 'ERREUR', 'INFO'),
                IFF(c.OBLIGATOIRE, 'COLONNE_MANQUANTE', 'COLONNE_OPTIONNELLE_ABSENTE'),
                c.NOM_COLONNE,
@@ -573,41 +575,41 @@ BEGIN
                    IFF(:v_avec_entete, 'Colonne de la table absente de l''en-tete du fichier',
                        'Le fichier a moins de champs que la table n''a de colonnes'),
                    'Colonne avec valeur par defaut ou identite, absente du fichier : non alimentee')
-          FROM BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_COLONNES_CIBLE c
+          FROM ED_UPLOADS.TMP_CHGT_COLONNES_CIBLE c
          WHERE NOT c.TECHNIQUE
-           AND NOT EXISTS (SELECT 1 FROM BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_MAPPING m WHERE m.NOM_COLONNE = c.NOM_COLONNE);
+           AND NOT EXISTS (SELECT 1 FROM ED_UPLOADS.TMP_CHGT_MAPPING m WHERE m.NOM_COLONNE = c.NOM_COLONNE);
 
         -- Colonnes du fichier absentes de la table
-        INSERT INTO BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_ANOMALIES (NIVEAU, CODE_ANOMALIE, COLONNE, MESSAGE)
+        INSERT INTO ED_UPLOADS.TMP_CHGT_ANOMALIES (NIVEAU, CODE_ANOMALIE, COLONNE, MESSAGE)
         SELECT 'AVERTISSEMENT', 'COLONNE_EN_PLUS',
                COALESCE(f.NOM_BRUT, 'position ' || f.POS_FICHIER),
                'Colonne du fichier absente de la table : ignoree au chargement'
-          FROM BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_COLONNES_FICHIER f
+          FROM ED_UPLOADS.TMP_CHGT_COLONNES_FICHIER f
          WHERE f.NOM_NORMALISE IS NOT NULL
            AND f.POS_FICHIER <= :v_nb_col_min
-           AND NOT EXISTS (SELECT 1 FROM BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_MAPPING m WHERE m.POS_FICHIER = f.POS_FICHIER);
+           AND NOT EXISTS (SELECT 1 FROM ED_UPLOADS.TMP_CHGT_MAPPING m WHERE m.POS_FICHIER = f.POS_FICHIER);
 
         -- Ordre des colonnes communes différent de celui de la table (structure changée)
         IF (v_avec_entete) THEN
-            INSERT INTO BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_ANOMALIES (NIVEAU, CODE_ANOMALIE, COLONNE, NB_LIGNES, NUMERO_LIGNE, MESSAGE)
+            INSERT INTO ED_UPLOADS.TMP_CHGT_ANOMALIES (NIVEAU, CODE_ANOMALIE, COLONNE, NB_LIGNES, NUMERO_LIGNE, MESSAGE)
             SELECT 'ERREUR', 'ORDRE_COLONNES_CHANGE',
                    LISTAGG(NOM_COLONNE, ', ') WITHIN GROUP (ORDER BY POS_FICHIER), NULL, :v_nb_ignore,
                    'Colonnes dans un autre ordre que la table (ordre du fichier indique dans COLONNE)'
               FROM (SELECT NOM_COLONNE, POS_FICHIER,
                            RANK() OVER (ORDER BY POS_FICHIER)    AS RANG_FICHIER,
                            RANK() OVER (ORDER BY POSITION_CIBLE) AS RANG_TABLE
-                      FROM BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_MAPPING)
+                      FROM ED_UPLOADS.TMP_CHGT_MAPPING)
              WHERE RANG_FICHIER <> RANG_TABLE
             HAVING COUNT(*) > 0;
         END IF;
 
-        SELECT COUNT(*) INTO :v_n FROM BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_MAPPING;
+        SELECT COUNT(*) INTO :v_n FROM ED_UPLOADS.TMP_CHGT_MAPPING;
         IF (v_n = 0) THEN
-            INSERT INTO BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_ANOMALIES (NIVEAU, CODE_ANOMALIE, MESSAGE)
+            INSERT INTO ED_UPLOADS.TMP_CHGT_ANOMALIES (NIVEAU, CODE_ANOMALIE, MESSAGE)
             VALUES ('ERREUR', 'AUCUNE_COLONNE_COMMUNE', 'Aucune colonne du fichier ne correspond a la table');
         END IF;
 
-        SELECT COUNT_IF(NIVEAU = 'ERREUR') INTO :v_n FROM BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_ANOMALIES;
+        SELECT COUNT_IF(NIVEAU = 'ERREUR') INTO :v_n FROM ED_UPLOADS.TMP_CHGT_ANOMALIES;
         IF (v_n > 0) THEN
             RAISE e_bloquant;
         END IF;
@@ -617,10 +619,10 @@ BEGIN
         --    valeur non convertible dans le type de la colonne (type changé), longueur dépassée,
         --    NULL dans une colonne NOT NULL.
         -- -------------------------------------------------------------
-        UPDATE BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_MAPPING
+        UPDATE ED_UPLOADS.TMP_CHGT_MAPPING
            SET EXPR_SRC = REPLACE(:v_tpl_src, '{v}', 'b.C' || POS_FICHIER);
 
-        UPDATE BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_MAPPING
+        UPDATE ED_UPLOADS.TMP_CHGT_MAPPING
            SET EXPR_CONV = CASE TYPE_BASE
                WHEN 'TEXT'          THEN EXPR_SRC
                WHEN 'NUMBER'        THEN 'TRY_TO_NUMBER(' || REPLACE(:v_tpl_num, '{v}', EXPR_SRC) || ', '
@@ -642,16 +644,16 @@ BEGIN
         SELECT LISTAGG(CONTROLE, ', ')
           INTO :v_union
           FROM (
-                SELECT 'OBJECT_CONSTRUCT(''code'', ''TYPE_INCOMPATIBLE'', ''col'', ' || BD_LEGACY_SDD_C3.BSPOC.FN_CHGT_LITTERAL(NOM_COLONNE)
-                    || ', ''msg'', ' || BD_LEGACY_SDD_C3.BSPOC.FN_CHGT_LITTERAL('Valeurs non convertibles en ' || TYPE_SQL || ' (type de la colonne)')
+                SELECT 'OBJECT_CONSTRUCT(''code'', ''TYPE_INCOMPATIBLE'', ''col'', ' || ED_UPLOADS.FN_CHGT_LITTERAL(NOM_COLONNE)
+                    || ', ''msg'', ' || ED_UPLOADS.FN_CHGT_LITTERAL('Valeurs non convertibles en ' || TYPE_SQL || ' (type de la colonne)')
                     || ', ''nb'', COUNT_IF((' || EXPR_SRC || ') IS NOT NULL AND (' || EXPR_CONV || ') IS NULL)'
                     || ', ''ligne'', MIN(IFF((' || EXPR_SRC || ') IS NOT NULL AND (' || EXPR_CONV || ') IS NULL, b.NUM_LIGNE, NULL))'
                     || ', ''ex'', LEFT(MIN(IFF((' || EXPR_SRC || ') IS NOT NULL AND (' || EXPR_CONV || ') IS NULL, ' || EXPR_SRC || ', NULL)), 200))' AS CONTROLE
-                  FROM BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_MAPPING
+                  FROM ED_UPLOADS.TMP_CHGT_MAPPING
                  WHERE TYPE_BASE <> 'TEXT'
                 UNION ALL
-                SELECT 'OBJECT_CONSTRUCT(''code'', ''DECIMALES_EN_TROP'', ''col'', ' || BD_LEGACY_SDD_C3.BSPOC.FN_CHGT_LITTERAL(NOM_COLONNE)
-                    || ', ''msg'', ' || BD_LEGACY_SDD_C3.BSPOC.FN_CHGT_LITTERAL('Valeurs avec plus de ' || COALESCE(NUM_SCALE, 0)
+                SELECT 'OBJECT_CONSTRUCT(''code'', ''DECIMALES_EN_TROP'', ''col'', ' || ED_UPLOADS.FN_CHGT_LITTERAL(NOM_COLONNE)
+                    || ', ''msg'', ' || ED_UPLOADS.FN_CHGT_LITTERAL('Valeurs avec plus de ' || COALESCE(NUM_SCALE, 0)
                                                                               || ' decimale(s) : elles seraient arrondies (' || TYPE_SQL || ')')
                     || ', ''nb'', COUNT_IF(LENGTH(REGEXP_SUBSTR(' || REPLACE(:v_tpl_num, '{v}', EXPR_SRC)
                     || ', ''[.]([0-9]*[1-9])0*$'', 1, 1, ''e'', 1)) > ' || COALESCE(NUM_SCALE, 0) || ')'
@@ -659,37 +661,37 @@ BEGIN
                     || ', ''[.]([0-9]*[1-9])0*$'', 1, 1, ''e'', 1)) > ' || COALESCE(NUM_SCALE, 0) || ', b.NUM_LIGNE, NULL))'
                     || ', ''ex'', LEFT(MIN(IFF(LENGTH(REGEXP_SUBSTR(' || REPLACE(:v_tpl_num, '{v}', EXPR_SRC)
                     || ', ''[.]([0-9]*[1-9])0*$'', 1, 1, ''e'', 1)) > ' || COALESCE(NUM_SCALE, 0) || ', ' || EXPR_SRC || ', NULL)), 200))'
-                  FROM BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_MAPPING
+                  FROM ED_UPLOADS.TMP_CHGT_MAPPING
                  WHERE TYPE_BASE = 'NUMBER'
                 UNION ALL
-                SELECT 'OBJECT_CONSTRUCT(''code'', ''LONGUEUR_DEPASSEE'', ''col'', ' || BD_LEGACY_SDD_C3.BSPOC.FN_CHGT_LITTERAL(NOM_COLONNE)
-                    || ', ''msg'', ' || BD_LEGACY_SDD_C3.BSPOC.FN_CHGT_LITTERAL('Valeurs plus longues que ' || LONGUEUR_MAX || ' caracteres')
+                SELECT 'OBJECT_CONSTRUCT(''code'', ''LONGUEUR_DEPASSEE'', ''col'', ' || ED_UPLOADS.FN_CHGT_LITTERAL(NOM_COLONNE)
+                    || ', ''msg'', ' || ED_UPLOADS.FN_CHGT_LITTERAL('Valeurs plus longues que ' || LONGUEUR_MAX || ' caracteres')
                     || ', ''nb'', COUNT_IF(LENGTH(' || EXPR_SRC || ') > ' || LONGUEUR_MAX || ')'
                     || ', ''ligne'', MIN(IFF(LENGTH(' || EXPR_SRC || ') > ' || LONGUEUR_MAX || ', b.NUM_LIGNE, NULL))'
                     || ', ''ex'', LEFT(MIN(IFF(LENGTH(' || EXPR_SRC || ') > ' || LONGUEUR_MAX || ', ' || EXPR_SRC || ', NULL)), 200))'
-                  FROM BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_MAPPING
+                  FROM ED_UPLOADS.TMP_CHGT_MAPPING
                  WHERE TYPE_BASE = 'TEXT' AND LONGUEUR_MAX IS NOT NULL AND LONGUEUR_MAX < 16777216
                 UNION ALL
-                SELECT 'OBJECT_CONSTRUCT(''code'', ''VALEUR_NULLE_INTERDITE'', ''col'', ' || BD_LEGACY_SDD_C3.BSPOC.FN_CHGT_LITTERAL(NOM_COLONNE)
+                SELECT 'OBJECT_CONSTRUCT(''code'', ''VALEUR_NULLE_INTERDITE'', ''col'', ' || ED_UPLOADS.FN_CHGT_LITTERAL(NOM_COLONNE)
                     || ', ''msg'', ''Valeur vide dans une colonne NOT NULL'''
                     || ', ''nb'', COUNT_IF((' || EXPR_SRC || ') IS NULL)'
                     || ', ''ligne'', MIN(IFF((' || EXPR_SRC || ') IS NULL, b.NUM_LIGNE, NULL)))'
-                  FROM BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_MAPPING
+                  FROM ED_UPLOADS.TMP_CHGT_MAPPING
                  WHERE NOT NULLABLE
                );
 
         IF (v_union IS NOT NULL AND v_nb_donnees > 0) THEN
-            v_sql := 'INSERT INTO BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_ANOMALIES '
+            v_sql := 'INSERT INTO ED_UPLOADS.TMP_CHGT_ANOMALIES '
                   || '(NIVEAU, CODE_ANOMALIE, COLONNE, NB_LIGNES, NUMERO_LIGNE, EXEMPLE_VALEUR, MESSAGE) '
                   || 'SELECT ''ERREUR'', a.VALUE:code::VARCHAR, a.VALUE:col::VARCHAR, a.VALUE:nb::NUMBER, '
                   || 'a.VALUE:ligne::NUMBER, a.VALUE:ex::VARCHAR, a.VALUE:msg::VARCHAR '
                   || 'FROM (SELECT ARRAY_CONSTRUCT(' || v_union || ') AS CONTROLES '
-                  || 'FROM BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_BRUT b WHERE ' || v_filtre || ') s, '
+                  || 'FROM ED_UPLOADS.TMP_CHGT_BRUT b WHERE ' || v_filtre || ') s, '
                   || 'LATERAL FLATTEN(INPUT => s.CONTROLES) a WHERE a.VALUE:nb::NUMBER > 0';
             EXECUTE IMMEDIATE :v_sql;
         END IF;
 
-        SELECT COUNT_IF(NIVEAU = 'ERREUR') INTO :v_n FROM BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_ANOMALIES;
+        SELECT COUNT_IF(NIVEAU = 'ERREUR') INTO :v_n FROM ED_UPLOADS.TMP_CHGT_ANOMALIES;
         IF (v_n > 0) THEN
             RAISE e_bloquant;
         END IF;
@@ -700,33 +702,33 @@ BEGIN
         SELECT LISTAGG('"' || REPLACE(NOM_COLONNE, '"', '""') || '"', ', ') WITHIN GROUP (ORDER BY POSITION_CIBLE),
                LISTAGG(EXPR_CONV, ', ') WITHIN GROUP (ORDER BY POSITION_CIBLE)
           INTO :v_ins_cols, :v_ins_vals
-          FROM BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_MAPPING;
+          FROM ED_UPLOADS.TMP_CHGT_MAPPING;
 
         SELECT LISTAGG('"' || REPLACE(NOM_COLONNE, '"', '""') || '"', ', ') WITHIN GROUP (ORDER BY POSITION),
                LISTAGG(CASE NOM_NORMALISE
-                           WHEN 'NOM_FICHIER'       THEN BD_LEGACY_SDD_C3.BSPOC.FN_CHGT_LITTERAL(:v_nom_court)
+                           WHEN 'NOM_FICHIER'       THEN ED_UPLOADS.FN_CHGT_LITTERAL(:v_nom_court)
                            WHEN 'NUM_LIGNE_FICHIER' THEN 'b.NUM_LIGNE'
-                           WHEN 'ID_EXECUTION'      THEN BD_LEGACY_SDD_C3.BSPOC.FN_CHGT_LITTERAL(:P_ID_EXECUTION)
-                           ELSE 'BD_LEGACY_SDD_C3.BSPOC.FN_CHGT_MAINTENANT()'
+                           WHEN 'ID_EXECUTION'      THEN ED_UPLOADS.FN_CHGT_LITTERAL(:P_ID_EXECUTION)
+                           ELSE 'ED_UPLOADS.FN_CHGT_MAINTENANT()'
                        END, ', ') WITHIN GROUP (ORDER BY POSITION)
           INTO :v_tech_cols, :v_tech_vals
-          FROM BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_COLONNES_CIBLE
+          FROM ED_UPLOADS.TMP_CHGT_COLONNES_CIBLE
          WHERE TECHNIQUE;
 
-        v_sql := 'INSERT INTO BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_CIBLE (' || v_ins_cols
+        v_sql := 'INSERT INTO ED_UPLOADS.TMP_CHGT_CIBLE (' || v_ins_cols
               || IFF(v_tech_cols IS NULL, '', ', ' || v_tech_cols) || ') '
               || 'SELECT ' || v_ins_vals || IFF(v_tech_vals IS NULL, '', ', ' || v_tech_vals)
-              || ' FROM BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_BRUT b WHERE ' || v_filtre;
+              || ' FROM ED_UPLOADS.TMP_CHGT_BRUT b WHERE ' || v_filtre;
         EXECUTE IMMEDIATE :v_sql;
         SELECT $1 INTO :v_nb_temp FROM TABLE(RESULT_SCAN(LAST_QUERY_ID()));
 
-        UPDATE BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_COLONNES_CIBLE
+        UPDATE ED_UPLOADS.TMP_CHGT_COLONNES_CIBLE
            SET ALIMENTEE = TRUE
          WHERE TECHNIQUE
-            OR NOM_COLONNE IN (SELECT NOM_COLONNE FROM BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_MAPPING);
+            OR NOM_COLONNE IN (SELECT NOM_COLONNE FROM ED_UPLOADS.TMP_CHGT_MAPPING);
 
         IF (v_nb_temp <> v_nb_donnees) THEN
-            INSERT INTO BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_ANOMALIES (NIVEAU, CODE_ANOMALIE, NB_LIGNES, MESSAGE)
+            INSERT INTO ED_UPLOADS.TMP_CHGT_ANOMALIES (NIVEAU, CODE_ANOMALIE, NB_LIGNES, MESSAGE)
             SELECT 'ERREUR', 'ECART_LIGNES', ABS(:v_nb_donnees - :v_nb_temp),
                    'Lignes inserees en table temporaire (' || :v_nb_temp || ') differentes des lignes de donnees lues ('
                    || :v_nb_donnees || ')';
@@ -737,25 +739,25 @@ BEGIN
             NULL;   -- anomalies déjà enregistrées dans TMP_CHGT_ANOMALIES
         WHEN OTHER THEN
             v_err := SQLERRM;
-            INSERT INTO BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_ANOMALIES (NIVEAU, CODE_ANOMALIE, MESSAGE)
+            INSERT INTO ED_UPLOADS.TMP_CHGT_ANOMALIES (NIVEAU, CODE_ANOMALIE, MESSAGE)
             SELECT 'ERREUR', 'ERREUR_TECHNIQUE', 'Erreur inattendue pendant la preparation du fichier : ' || :v_err;
     END;
 
     -- -----------------------------------------------------------------
     -- 9. Journalisation du fichier
     -- -----------------------------------------------------------------
-    INSERT INTO BD_LEGACY_SDD_C3.BSPOC.LOG_CHARGEMENT_ERREUR
+    INSERT INTO ED_UPLOADS.LOG_CHARGEMENT_ERREUR
         (ID_EXECUTION, ID_REGLE, STAGE, NOM_FICHIER, TABLE_CIBLE, NIVEAU, CODE_ANOMALIE, COLONNE,
          NB_LIGNES, NUMERO_LIGNE, EXEMPLE_VALEUR, MESSAGE, DT_ANOMALIE)
     SELECT :P_ID_EXECUTION, :P_ID_REGLE, :P_STAGE, :P_FICHIER, :P_TABLE_CIBLE, NIVEAU, CODE_ANOMALIE, LEFT(COLONNE, 2000),
            NB_LIGNES, NUMERO_LIGNE, LEFT(EXEMPLE_VALEUR, 1000), MESSAGE,
-           BD_LEGACY_SDD_C3.BSPOC.FN_CHGT_MAINTENANT()
-      FROM BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_ANOMALIES;
+           ED_UPLOADS.FN_CHGT_MAINTENANT()
+      FROM ED_UPLOADS.TMP_CHGT_ANOMALIES;
 
     SELECT COUNT_IF(NIVEAU = 'ERREUR'), COUNT_IF(NIVEAU = 'AVERTISSEMENT'),
            LISTAGG(DISTINCT IFF(NIVEAU = 'ERREUR', CODE_ANOMALIE, NULL), ', ')
       INTO :v_nb_erreurs, :v_nb_avert, :v_message
-      FROM BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_ANOMALIES;
+      FROM ED_UPLOADS.TMP_CHGT_ANOMALIES;
 
     v_statut := IFF(v_nb_erreurs = 0, 'VALIDE', 'ERREUR');
     IF (v_nb_erreurs > 0) THEN
@@ -765,7 +767,7 @@ BEGIN
         v_message := NULL;
     END IF;
 
-    UPDATE BD_LEGACY_SDD_C3.BSPOC.LOG_CHARGEMENT_FICHIER
+    UPDATE ED_UPLOADS.LOG_CHARGEMENT_FICHIER
        SET STATUT                     = :v_statut,
            FICHIER_CONVERTI           = :v_fichier_converti,
            NB_COLONNES_FICHIER        = :v_nb_col_fichier,
@@ -778,17 +780,17 @@ BEGIN
            NB_AVERTISSEMENTS          = :v_nb_avert,
            MESSAGE                    = :v_message,
            QUERY_ID_COPY              = :v_qid_copy,
-           DT_FIN                     = BD_LEGACY_SDD_C3.BSPOC.FN_CHGT_MAINTENANT()
+           DT_FIN                     = ED_UPLOADS.FN_CHGT_MAINTENANT()
      WHERE ID_EXECUTION = :P_ID_EXECUTION
        AND STAGE        = :P_STAGE
        AND NOM_FICHIER  = :P_FICHIER
        AND TABLE_CIBLE  = :P_TABLE_CIBLE;
 
-    DROP TABLE IF EXISTS BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_BRUT;
-    DROP TABLE IF EXISTS BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_COLONNES_FICHIER;
-    DROP TABLE IF EXISTS BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_MAPPING;
-    DROP TABLE IF EXISTS BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_INFERENCE;
-    DROP TABLE IF EXISTS BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_ANOMALIES;
+    DROP TABLE IF EXISTS ED_UPLOADS.TMP_CHGT_BRUT;
+    DROP TABLE IF EXISTS ED_UPLOADS.TMP_CHGT_COLONNES_FICHIER;
+    DROP TABLE IF EXISTS ED_UPLOADS.TMP_CHGT_MAPPING;
+    DROP TABLE IF EXISTS ED_UPLOADS.TMP_CHGT_INFERENCE;
+    DROP TABLE IF EXISTS ED_UPLOADS.TMP_CHGT_ANOMALIES;
 
     RETURN OBJECT_CONSTRUCT(
         'statut', v_statut,

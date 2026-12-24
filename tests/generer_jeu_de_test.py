@@ -88,6 +88,8 @@ sql = f"""-- ===================================================================
 -- Aucun stage n'est créé. Seul le sous-dossier {SOUS_DOSSIER}/ est vidé puis rempli :
 -- le reste du stage n'est pas touché.
 -- =====================================================================
+USE DATABASE BD_LEGACY_SDD_C3;
+USE SCHEMA ED_UPLOADS;
 
 -- >>> À RENSEIGNER : ton stage existant (interne, nom complet, sans @). Même valeur dans tests/02.
 SET STAGE_TEST = 'BD_LEGACY_SDD_C3.BSPOC.MON_STAGE_EXISTANT';

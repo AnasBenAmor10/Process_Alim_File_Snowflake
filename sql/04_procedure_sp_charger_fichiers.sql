@@ -28,6 +28,8 @@
 -- Retour : VARIANT {id_execution, statut, nb_fichiers_recus, nb_fichiers_charges, ..., nb_lignes_chargees}
 -- Suivi  : V_CHARGEMENT_EXECUTION (vue), LOG_CHARGEMENT_FICHIER, LOG_CHARGEMENT_ERREUR (même ID_EXECUTION)
 -- =====================================================================
+USE DATABASE BD_LEGACY_SDD_C3;
+USE SCHEMA ED_UPLOADS;
 
 -- ---------------------------------------------------------------------
 -- SP_CHGT_NETTOYER_CONVERSIONS : supprime les CSV temporaires issus des XLSX d'une exécution
@@ -35,7 +37,7 @@
 -- TMP_CHGT_FICHIERS de l'appelant. Ne lève jamais d'erreur : un échec de nettoyage ne doit pas
 -- faire échouer le chargement.
 -- ---------------------------------------------------------------------
-CREATE OR REPLACE PROCEDURE BD_LEGACY_SDD_C3.BSPOC.SP_CHGT_NETTOYER_CONVERSIONS(P_ID_EXECUTION VARCHAR)
+CREATE OR REPLACE PROCEDURE SP_CHGT_NETTOYER_CONVERSIONS(P_ID_EXECUTION VARCHAR)
 RETURNS VARCHAR
 LANGUAGE SQL
 EXECUTE AS CALLER
@@ -47,7 +49,7 @@ DECLARE
     rs_conversion RESULTSET;
 BEGIN
     rs_conversion := (SELECT DISTINCT STAGE
-                        FROM BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_FICHIERS
+                        FROM ED_UPLOADS.TMP_CHGT_FICHIERS
                        WHERE STAGE IS NOT NULL
                          AND (NOM_FICHIER ILIKE '%.xlsx' OR NOM_FICHIER ILIKE '%.xlsm'));
     FOR c IN rs_conversion DO
@@ -68,9 +70,9 @@ END;
 $$;
 
 -- Ancienne version (4 paramètres) : supprimée pour éviter deux procédures de même nom
-DROP PROCEDURE IF EXISTS BD_LEGACY_SDD_C3.BSPOC.SP_CHARGER_FICHIERS(ARRAY, VARCHAR, BOOLEAN, BOOLEAN);
+DROP PROCEDURE IF EXISTS ED_UPLOADS.SP_CHARGER_FICHIERS(ARRAY, VARCHAR, BOOLEAN, BOOLEAN);
 
-CREATE OR REPLACE PROCEDURE BD_LEGACY_SDD_C3.BSPOC.SP_CHARGER_FICHIERS(
+CREATE OR REPLACE PROCEDURE SP_CHARGER_FICHIERS(
     P_FICHIERS     ARRAY,
     P_STAGE        VARCHAR DEFAULT NULL,
     P_DRY_RUN      BOOLEAN DEFAULT FALSE,
@@ -144,7 +146,7 @@ BEGIN
     v_dry          := COALESCE(P_DRY_RUN, FALSE);
     v_forcer       := COALESCE(P_FORCER, FALSE);
     v_stage_defaut := UPPER(LTRIM(TRIM(COALESCE(P_STAGE, '')), '@'));
-    v_t0           := BD_LEGACY_SDD_C3.BSPOC.FN_CHGT_MAINTENANT();
+    v_t0           := ED_UPLOADS.FN_CHGT_MAINTENANT();
 
     -- (plus de LOG_CHARGEMENT_EXECUTION : la synthèse par appel est la vue V_CHARGEMENT_EXECUTION)
 
@@ -153,7 +155,7 @@ BEGIN
         -- 1. Liste reçue -> (stage, fichier), dédoublonnée
         --    Stage absent ou invalide => STAGE NULL => fichier NON_RECONNU
         -- -------------------------------------------------------------
-        CREATE OR REPLACE TEMPORARY TABLE BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_FICHIERS AS
+        CREATE OR REPLACE TEMPORARY TABLE ED_UPLOADS.TMP_CHGT_FICHIERS AS
             WITH L AS (
                 SELECT TRIM(f.VALUE::VARCHAR) AS CHEMIN, IS_OBJECT(f.VALUE) AS EST_OBJET, f.VALUE AS V
                   FROM TABLE(FLATTEN(INPUT => :P_FICHIERS)) f
@@ -174,12 +176,12 @@ BEGIN
              WHERE NOM_FICHIER IS NOT NULL AND NOM_FICHIER <> ''
                -- CSV temporaires issus des XLSX (sous-dossier _conversion_chgt/ du stage) : jamais chargés
                AND NOT STARTSWITH(NOM_FICHIER, '_conversion_chgt/');
-        SELECT COUNT(*) INTO :v_nb_recus FROM BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_FICHIERS;
+        SELECT COUNT(*) INTO :v_nb_recus FROM ED_UPLOADS.TMP_CHGT_FICHIERS;
 
         -- -------------------------------------------------------------
         -- 2. Fichier -> règle : même stage et chemin conforme au PATTERN_FICHIER (regex, correspondance complète)
         -- -------------------------------------------------------------
-        CREATE OR REPLACE TEMPORARY TABLE BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_CORRESPONDANCE AS
+        CREATE OR REPLACE TEMPORARY TABLE ED_UPLOADS.TMP_CHGT_CORRESPONDANCE AS
             SELECT x.*,
                    SPLIT_PART(x.TABLE_COMPLETE, '.', 1) AS BASE_CIBLE,
                    SPLIT_PART(x.TABLE_COMPLETE, '.', 2) AS SCHEMA_CIBLE,
@@ -190,39 +192,40 @@ BEGIN
                            COUNT(r.ID_REGLE) OVER (PARTITION BY t.STAGE, t.NOM_FICHIER)     AS NB_REGLES,
                            LISTAGG(r.ID_REGLE, ', ') OVER (PARTITION BY t.STAGE, t.NOM_FICHIER) AS REGLES,
                            -- TABLE_CIBLE : TABLE, SCHEMA.TABLE ou BD.SCHEMA.TABLE -> nom complet BD.SCHEMA.TABLE
+                           -- (base par défaut : base courante de la session ; schéma par défaut : ED_UPLOADS)
                            CASE ARRAY_SIZE(SPLIT(UPPER(TRIM(r.TABLE_CIBLE)), '.'))
-                               WHEN 1 THEN 'BD_LEGACY_SDD_C3.BSPOC.' || UPPER(TRIM(r.TABLE_CIBLE))
-                               WHEN 2 THEN 'BD_LEGACY_SDD_C3.' || UPPER(TRIM(r.TABLE_CIBLE))
+                               WHEN 1 THEN CURRENT_DATABASE() || '.ED_UPLOADS.' || UPPER(TRIM(r.TABLE_CIBLE))
+                               WHEN 2 THEN CURRENT_DATABASE() || '.' || UPPER(TRIM(r.TABLE_CIBLE))
                                ELSE UPPER(TRIM(r.TABLE_CIBLE))
                            END                                                             AS TABLE_COMPLETE,
                            UPPER(TRIM(COALESCE(r.MODE_CHARGEMENT, 'OVERWRITE')))           AS MODE_CHARGEMENT
-                      FROM BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_FICHIERS t
-                      LEFT JOIN BD_LEGACY_SDD_C3.BSPOC.META_CHARGEMENT_FICHIER r
+                      FROM ED_UPLOADS.TMP_CHGT_FICHIERS t
+                      LEFT JOIN ED_UPLOADS.META_CHARGEMENT_FICHIER r
                              ON COALESCE(r.ACTIF, TRUE)
                             AND UPPER(LTRIM(TRIM(r.NOM_STAGE), '@')) = t.STAGE
                             AND REGEXP_LIKE(t.NOM_FICHIER, r.PATTERN_FICHIER)) x
               LEFT JOIN (SELECT DISTINCT STAGE, NOM_FICHIER, TABLE_CIBLE
-                           FROM BD_LEGACY_SDD_C3.BSPOC.LOG_CHARGEMENT_FICHIER
+                           FROM ED_UPLOADS.LOG_CHARGEMENT_FICHIER
                           WHERE STATUT IN ('CHARGE', 'CHARGE_AVEC_AVERTISSEMENT')) d
                      ON d.STAGE = x.STAGE AND d.NOM_FICHIER = x.NOM_FICHIER
                     AND d.TABLE_CIBLE = x.TABLE_COMPLETE;
 
-        v_maintenant := BD_LEGACY_SDD_C3.BSPOC.FN_CHGT_MAINTENANT();
+        v_maintenant := ED_UPLOADS.FN_CHGT_MAINTENANT();
 
         -- Fichiers sans règle ou avec plusieurs règles : refusés
-        INSERT INTO BD_LEGACY_SDD_C3.BSPOC.LOG_CHARGEMENT_FICHIER
-            (ID_EXECUTION, STAGE, NOM_FICHIER, STATUT, NB_LIGNES_TABLE_FINALE, NB_ERREURS, NB_AVERTISSEMENTS,
+        INSERT INTO ED_UPLOADS.LOG_CHARGEMENT_FICHIER
+            (ID_EXECUTION, STAGE, NOM_FICHIER, MODE_SIMULATION, STATUT, NB_LIGNES_TABLE_FINALE, NB_ERREURS, NB_AVERTISSEMENTS,
              TABLE_CREEE, MESSAGE, DT_DEBUT, DT_FIN)
-        SELECT DISTINCT :v_run, STAGE, NOM_FICHIER, IFF(NB_REGLES = 0, 'NON_RECONNU', 'AMBIGU'), 0, 1, 0, FALSE,
+        SELECT DISTINCT :v_run, STAGE, NOM_FICHIER, :v_dry, IFF(NB_REGLES = 0, 'NON_RECONNU', 'AMBIGU'), 0, 1, 0, FALSE,
                IFF(NB_REGLES = 0,
                    IFF(STAGE IS NULL, 'Stage absent ou invalide dans la liste recue',
                        'Aucune regle active de META_CHARGEMENT_FICHIER pour ce stage et ce nom de fichier'),
                    'Plusieurs regles actives correspondent (ID_REGLE ' || REGLES || ') : rendre les PATTERN_FICHIER exclusifs'),
                :v_maintenant, :v_maintenant
-          FROM BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_CORRESPONDANCE
+          FROM ED_UPLOADS.TMP_CHGT_CORRESPONDANCE
          WHERE NB_REGLES <> 1;
 
-        INSERT INTO BD_LEGACY_SDD_C3.BSPOC.LOG_CHARGEMENT_ERREUR
+        INSERT INTO ED_UPLOADS.LOG_CHARGEMENT_ERREUR
             (ID_EXECUTION, STAGE, NOM_FICHIER, NIVEAU, CODE_ANOMALIE, MESSAGE, DT_ANOMALIE)
         SELECT DISTINCT :v_run, STAGE, NOM_FICHIER, 'ERREUR', IFF(NB_REGLES = 0, 'FICHIER_NON_RECONNU', 'FICHIER_AMBIGU'),
                IFF(NB_REGLES = 0,
@@ -230,17 +233,17 @@ BEGIN
                        'Aucune regle active de META_CHARGEMENT_FICHIER pour ce stage et ce nom de fichier'),
                    'Plusieurs regles actives correspondent (ID_REGLE ' || REGLES || ')'),
                :v_maintenant
-          FROM BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_CORRESPONDANCE
+          FROM ED_UPLOADS.TMP_CHGT_CORRESPONDANCE
          WHERE NB_REGLES <> 1;
 
         -- Mode APPEND : fichier déjà chargé avec succès => ignoré (évite les doublons), sauf P_FORCER
-        INSERT INTO BD_LEGACY_SDD_C3.BSPOC.LOG_CHARGEMENT_FICHIER
-            (ID_EXECUTION, ID_REGLE, STAGE, NOM_FICHIER, TABLE_CIBLE, MODE_CHARGEMENT, STATUT, NB_LIGNES_TABLE_FINALE,
-             NB_ERREURS, NB_AVERTISSEMENTS, TABLE_CREEE, MESSAGE, DT_DEBUT, DT_FIN)
-        SELECT :v_run, ID_REGLE, STAGE, NOM_FICHIER, TABLE_COMPLETE, MODE_CHARGEMENT, 'DEJA_CHARGE', 0, 0, 0, FALSE,
+        INSERT INTO ED_UPLOADS.LOG_CHARGEMENT_FICHIER
+            (ID_EXECUTION, ID_REGLE, STAGE, NOM_FICHIER, TABLE_CIBLE, MODE_CHARGEMENT, MODE_SIMULATION, STATUT,
+             NB_LIGNES_TABLE_FINALE, NB_ERREURS, NB_AVERTISSEMENTS, TABLE_CREEE, MESSAGE, DT_DEBUT, DT_FIN)
+        SELECT :v_run, ID_REGLE, STAGE, NOM_FICHIER, TABLE_COMPLETE, MODE_CHARGEMENT, :v_dry, 'DEJA_CHARGE', 0, 0, 0, FALSE,
                'Fichier deja charge dans cette table (mode APPEND) : ignore. Relancer avec P_FORCER = TRUE pour le recharger',
                :v_maintenant, :v_maintenant
-          FROM BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_CORRESPONDANCE
+          FROM ED_UPLOADS.TMP_CHGT_CORRESPONDANCE
          WHERE DEJA_CHARGE;
 
         -- -------------------------------------------------------------
@@ -249,7 +252,7 @@ BEGIN
         rs_tables := (SELECT BASE_CIBLE, SCHEMA_CIBLE, TABLE_CIBLE, TABLE_COMPLETE,
                              COUNT(DISTINCT MODE_CHARGEMENT) AS NB_MODES,
                              MIN(MODE_CHARGEMENT)            AS MODE_CHARGEMENT
-                        FROM BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_CORRESPONDANCE
+                        FROM ED_UPLOADS.TMP_CHGT_CORRESPONDANCE
                        WHERE NB_REGLES = 1 AND NOT DEJA_CHARGE
                        GROUP BY BASE_CIBLE, SCHEMA_CIBLE, TABLE_CIBLE, TABLE_COMPLETE
                        ORDER BY TABLE_COMPLETE);
@@ -278,22 +281,22 @@ BEGIN
 
                 IF (v_code_table IS NULL) THEN
                     -- Structure de la table finale
-                    CREATE OR REPLACE TEMPORARY TABLE BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_COLONNES_CIBLE (
+                    CREATE OR REPLACE TEMPORARY TABLE ED_UPLOADS.TMP_CHGT_COLONNES_CIBLE (
                         POSITION NUMBER, NOM_COLONNE VARCHAR, NOM_NORMALISE VARCHAR, TYPE_BASE VARCHAR, TYPE_SQL VARCHAR,
                         LONGUEUR_MAX NUMBER, NUM_PRECISION NUMBER, NUM_SCALE NUMBER, NULLABLE BOOLEAN,
                         OBLIGATOIRE BOOLEAN, TECHNIQUE BOOLEAN, ALIMENTEE BOOLEAN);
-                    DROP TABLE IF EXISTS BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_CIBLE;
+                    DROP TABLE IF EXISTS ED_UPLOADS.TMP_CHGT_CIBLE;
 
-                    v_sql := 'INSERT INTO BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_COLONNES_CIBLE '
+                    v_sql := 'INSERT INTO ED_UPLOADS.TMP_CHGT_COLONNES_CIBLE '
                           || 'SELECT POS, NOM, NORM, TYPE_BASE, TYPE_SQL, LONGUEUR, PREC, ECH, NULLABLE, '
                           || 'NOT TECH AND DEFAUT IS NULL AND COALESCE(IDENTITE, ''NO'') = ''NO'', TECH, FALSE '
                           || 'FROM (SELECT c.ORDINAL_POSITION AS POS, c.COLUMN_NAME AS NOM, '
-                          || 'BD_LEGACY_SDD_C3.BSPOC.FN_CHGT_NORMALISER_NOM(c.COLUMN_NAME) AS NORM, c.DATA_TYPE AS TYPE_BASE, '
-                          || 'BD_LEGACY_SDD_C3.BSPOC.FN_CHGT_TYPE_SQL(c.DATA_TYPE, c.CHARACTER_MAXIMUM_LENGTH, '
+                          || 'ED_UPLOADS.FN_CHGT_NORMALISER_NOM(c.COLUMN_NAME) AS NORM, c.DATA_TYPE AS TYPE_BASE, '
+                          || 'ED_UPLOADS.FN_CHGT_TYPE_SQL(c.DATA_TYPE, c.CHARACTER_MAXIMUM_LENGTH, '
                           || 'c.NUMERIC_PRECISION, c.NUMERIC_SCALE, c.DATETIME_PRECISION) AS TYPE_SQL, '
                           || 'c.CHARACTER_MAXIMUM_LENGTH AS LONGUEUR, c.NUMERIC_PRECISION AS PREC, c.NUMERIC_SCALE AS ECH, '
                           || 'c.IS_NULLABLE = ''YES'' AS NULLABLE, c.COLUMN_DEFAULT AS DEFAUT, c.IS_IDENTITY AS IDENTITE, '
-                          || 'BD_LEGACY_SDD_C3.BSPOC.FN_CHGT_NORMALISER_NOM(c.COLUMN_NAME) '
+                          || 'ED_UPLOADS.FN_CHGT_NORMALISER_NOM(c.COLUMN_NAME) '
                           || 'IN (''NOM_FICHIER'', ''NUM_LIGNE_FICHIER'', ''ID_EXECUTION'', ''DT_INSERT'') AS TECH '
                           || 'FROM ' || v_base || '.INFORMATION_SCHEMA.COLUMNS c '
                           || 'JOIN ' || v_base || '.INFORMATION_SCHEMA.TABLES tb '
@@ -301,7 +304,7 @@ BEGIN
                           || 'WHERE c.TABLE_SCHEMA = ? AND c.TABLE_NAME = ?)';
                     EXECUTE IMMEDIATE :v_sql USING (v_schema, v_table);
 
-                    SELECT COUNT(*) INTO :v_n FROM BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_COLONNES_CIBLE;
+                    SELECT COUNT(*) INTO :v_n FROM ED_UPLOADS.TMP_CHGT_COLONNES_CIBLE;
                     v_table_existe := (v_n > 0);
 
                     -- Table absente : créée au moment de l'écriture, avec la structure du premier fichier valide
@@ -310,8 +313,8 @@ BEGIN
                         SELECT LISTAGG('"' || REPLACE(NOM_COLONNE, '"', '""') || '" ' || TYPE_SQL, ', ')
                                    WITHIN GROUP (ORDER BY POSITION)
                           INTO :v_def
-                          FROM BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_COLONNES_CIBLE;
-                        v_sql := 'CREATE OR REPLACE TEMPORARY TABLE BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_CIBLE (' || v_def || ')';
+                          FROM ED_UPLOADS.TMP_CHGT_COLONNES_CIBLE;
+                        v_sql := 'CREATE OR REPLACE TEMPORARY TABLE ED_UPLOADS.TMP_CHGT_CIBLE (' || v_def || ')';
                         EXECUTE IMMEDIATE :v_sql;
                     END IF;
                 END IF;
@@ -319,7 +322,7 @@ BEGIN
                 IF (v_code_table IS NULL) THEN
                     -- Préparation de chaque fichier en table temporaire
                     rs_fichiers := (SELECT STAGE, NOM_FICHIER, ID_REGLE
-                                      FROM BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_CORRESPONDANCE
+                                      FROM ED_UPLOADS.TMP_CHGT_CORRESPONDANCE
                                      WHERE NB_REGLES = 1 AND NOT DEJA_CHARGE AND TABLE_COMPLETE = :v_table_complete
                                      ORDER BY NOM_FICHIER);
                     FOR f IN rs_fichiers DO
@@ -327,16 +330,16 @@ BEGIN
                         v_fichier_f := f.NOM_FICHIER;
                         v_regle_f   := f.ID_REGLE;
                         BEGIN
-                            CALL BD_LEGACY_SDD_C3.BSPOC.SP_CHGT_PREPARER_FICHIER(:v_run, :v_regle_f, :v_stage_f, :v_fichier_f, :v_table_complete);
+                            CALL ED_UPLOADS.SP_CHGT_PREPARER_FICHIER(:v_run, :v_regle_f, :v_stage_f, :v_fichier_f, :v_table_complete);
                         EXCEPTION
                             WHEN OTHER THEN
                                 v_err := SQLERRM;
-                                v_maintenant := BD_LEGACY_SDD_C3.BSPOC.FN_CHGT_MAINTENANT();
-                                INSERT INTO BD_LEGACY_SDD_C3.BSPOC.LOG_CHARGEMENT_ERREUR
+                                v_maintenant := ED_UPLOADS.FN_CHGT_MAINTENANT();
+                                INSERT INTO ED_UPLOADS.LOG_CHARGEMENT_ERREUR
                                     (ID_EXECUTION, ID_REGLE, STAGE, NOM_FICHIER, TABLE_CIBLE, NIVEAU, CODE_ANOMALIE, MESSAGE, DT_ANOMALIE)
                                 SELECT :v_run, :v_regle_f, :v_stage_f, :v_fichier_f, :v_table_complete, 'ERREUR', 'ERREUR_TECHNIQUE',
                                        'Echec de SP_CHGT_PREPARER_FICHIER : ' || :v_err, :v_maintenant;
-                                MERGE INTO BD_LEGACY_SDD_C3.BSPOC.LOG_CHARGEMENT_FICHIER l
+                                MERGE INTO ED_UPLOADS.LOG_CHARGEMENT_FICHIER l
                                 USING (SELECT 1 AS UN) s
                                    ON l.ID_EXECUTION = :v_run AND l.STAGE = :v_stage_f AND l.NOM_FICHIER = :v_fichier_f
                                   AND l.TABLE_CIBLE = :v_table_complete
@@ -344,35 +347,40 @@ BEGIN
                                     STATUT = 'ERREUR', NB_ERREURS = COALESCE(l.NB_ERREURS, 0) + 1, NB_LIGNES_TABLE_TEMPORAIRE = 0,
                                     MESSAGE = 'Erreur technique : ' || :v_err, DT_FIN = :v_maintenant
                                 WHEN NOT MATCHED THEN INSERT
-                                    (ID_EXECUTION, ID_REGLE, STAGE, NOM_FICHIER, TABLE_CIBLE, MODE_CHARGEMENT, STATUT,
+                                    (ID_EXECUTION, ID_REGLE, STAGE, NOM_FICHIER, TABLE_CIBLE, MODE_CHARGEMENT, MODE_SIMULATION, STATUT,
                                      NB_LIGNES_TABLE_TEMPORAIRE, NB_ERREURS, NB_AVERTISSEMENTS, TABLE_CREEE, MESSAGE, DT_DEBUT, DT_FIN)
-                                VALUES (:v_run, :v_regle_f, :v_stage_f, :v_fichier_f, :v_table_complete, :v_mode, 'ERREUR',
+                                VALUES (:v_run, :v_regle_f, :v_stage_f, :v_fichier_f, :v_table_complete, :v_mode, :v_dry, 'ERREUR',
                                         0, 1, 0, FALSE, 'Erreur technique : ' || :v_err, :v_maintenant, :v_maintenant);
                         END;
                     END FOR;
+
+                    -- Lignes écrites par SP_CHGT_PREPARER_FICHIER : mode simulation de l'appel
+                    UPDATE ED_UPLOADS.LOG_CHARGEMENT_FICHIER
+                       SET MODE_SIMULATION = :v_dry
+                     WHERE ID_EXECUTION = :v_run AND TABLE_CIBLE = :v_table_complete AND MODE_SIMULATION IS NULL;
 
                     -- Bilan de la table
                     SELECT COUNT_IF(STATUT = 'ERREUR'), COUNT_IF(STATUT = 'VALIDE'),
                            COALESCE(SUM(IFF(STATUT = 'VALIDE', NB_LIGNES_TABLE_TEMPORAIRE, 0)), 0)
                       INTO :v_nb_err_tbl, :v_nb_valides, :v_nb_temp
-                      FROM BD_LEGACY_SDD_C3.BSPOC.LOG_CHARGEMENT_FICHIER
+                      FROM ED_UPLOADS.LOG_CHARGEMENT_FICHIER
                      WHERE ID_EXECUTION = :v_run AND TABLE_CIBLE = :v_table_complete;
-                    v_maintenant := BD_LEGACY_SDD_C3.BSPOC.FN_CHGT_MAINTENANT();
+                    v_maintenant := ED_UPLOADS.FN_CHGT_MAINTENANT();
 
                     IF (v_nb_err_tbl > 0) THEN
                         -- Tout ou rien par table : la table finale n'est pas touchée
-                        UPDATE BD_LEGACY_SDD_C3.BSPOC.LOG_CHARGEMENT_FICHIER
+                        UPDATE ED_UPLOADS.LOG_CHARGEMENT_FICHIER
                            SET STATUT = 'ANNULE', NB_LIGNES_TABLE_FINALE = 0, ECART_LIGNES = NB_LIGNES_FICHIER,
                                MESSAGE = 'Fichier valide mais non charge : ' || :v_nb_err_tbl
                                          || ' autre(s) fichier(s) de la meme table en erreur. Table finale inchangee',
                                DT_FIN = :v_maintenant
                          WHERE ID_EXECUTION = :v_run AND TABLE_CIBLE = :v_table_complete AND STATUT = 'VALIDE';
-                        UPDATE BD_LEGACY_SDD_C3.BSPOC.LOG_CHARGEMENT_FICHIER
+                        UPDATE ED_UPLOADS.LOG_CHARGEMENT_FICHIER
                            SET NB_LIGNES_TABLE_FINALE = 0, ECART_LIGNES = NB_LIGNES_FICHIER
                          WHERE ID_EXECUTION = :v_run AND TABLE_CIBLE = :v_table_complete AND STATUT = 'ERREUR';
 
                     ELSEIF (v_nb_valides > 0 AND v_dry) THEN
-                        UPDATE BD_LEGACY_SDD_C3.BSPOC.LOG_CHARGEMENT_FICHIER
+                        UPDATE ED_UPLOADS.LOG_CHARGEMENT_FICHIER
                            SET STATUT = 'A_CHARGER', NB_LIGNES_TABLE_FINALE = 0,
                                MESSAGE = 'Simulation : fichier valide, ' || NB_LIGNES_TABLE_TEMPORAIRE || ' ligne(s) seraient chargees'
                                          || IFF(:v_table_existe, '', ' (table creee au chargement reel)'),
@@ -386,7 +394,7 @@ BEGIN
                             SELECT LISTAGG('"' || REPLACE(NOM_COLONNE, '"', '""') || '" ' || TYPE_SQL, ', ')
                                        WITHIN GROUP (ORDER BY POSITION)
                               INTO :v_def
-                              FROM BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_COLONNES_CIBLE;
+                              FROM ED_UPLOADS.TMP_CHGT_COLONNES_CIBLE;
                             v_sql := 'CREATE TABLE ' || v_table_complete || ' (' || v_def || ') '
                                   || 'COMMENT = ''Creee par SP_CHARGER_FICHIERS (execution ' || v_run || ')''';
                             EXECUTE IMMEDIATE :v_sql;
@@ -397,12 +405,12 @@ BEGIN
                         v_etape := 'INSERTION_ECHEC';
                         SELECT LISTAGG('"' || REPLACE(NOM_COLONNE, '"', '""') || '"', ', ') WITHIN GROUP (ORDER BY POSITION)
                           INTO :v_cols
-                          FROM BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_COLONNES_CIBLE
+                          FROM ED_UPLOADS.TMP_CHGT_COLONNES_CIBLE
                          WHERE ALIMENTEE;
 
                         BEGIN TRANSACTION;
                         v_sql := 'INSERT ' || IFF(v_mode = 'OVERWRITE', 'OVERWRITE ', '') || 'INTO ' || v_table_complete
-                              || ' (' || v_cols || ') SELECT ' || v_cols || ' FROM BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_CIBLE';
+                              || ' (' || v_cols || ') SELECT ' || v_cols || ' FROM ED_UPLOADS.TMP_CHGT_CIBLE';
                         EXECUTE IMMEDIATE :v_sql;
                         v_qid := LAST_QUERY_ID();
                         SELECT $1 INTO :v_nb_inseres FROM TABLE(RESULT_SCAN(:v_qid));
@@ -428,8 +436,8 @@ BEGIN
                         ELSE
                             COMMIT;
                             v_etape := 'ERREUR_TECHNIQUE';
-                            v_maintenant := BD_LEGACY_SDD_C3.BSPOC.FN_CHGT_MAINTENANT();
-                            UPDATE BD_LEGACY_SDD_C3.BSPOC.LOG_CHARGEMENT_FICHIER
+                            v_maintenant := ED_UPLOADS.FN_CHGT_MAINTENANT();
+                            UPDATE ED_UPLOADS.LOG_CHARGEMENT_FICHIER
                                SET STATUT = IFF(NB_AVERTISSEMENTS > 0, 'CHARGE_AVEC_AVERTISSEMENT', 'CHARGE'),
                                    NB_LIGNES_TABLE_FINALE = NB_LIGNES_TABLE_TEMPORAIRE,
                                    ECART_LIGNES = NB_LIGNES_FICHIER - NB_LIGNES_TABLE_TEMPORAIRE,
@@ -444,7 +452,7 @@ BEGIN
                              WHERE ID_EXECUTION = :v_run AND TABLE_CIBLE = :v_table_complete AND STATUT = 'VALIDE';
 
                             IF (v_table_creee) THEN
-                                INSERT INTO BD_LEGACY_SDD_C3.BSPOC.LOG_CHARGEMENT_ERREUR
+                                INSERT INTO ED_UPLOADS.LOG_CHARGEMENT_ERREUR
                                     (ID_EXECUTION, TABLE_CIBLE, NIVEAU, CODE_ANOMALIE, MESSAGE, DT_ANOMALIE)
                                 SELECT :v_run, :v_table_complete, 'INFO', 'TABLE_CREEE',
                                        'Table creee : ' || :v_def, :v_maintenant;
@@ -476,16 +484,16 @@ BEGIN
 
             -- Erreur au niveau de la table : tous ses fichiers passent en ERREUR
             IF (v_code_table IS NOT NULL) THEN
-                v_maintenant := BD_LEGACY_SDD_C3.BSPOC.FN_CHGT_MAINTENANT();
-                INSERT INTO BD_LEGACY_SDD_C3.BSPOC.LOG_CHARGEMENT_ERREUR
+                v_maintenant := ED_UPLOADS.FN_CHGT_MAINTENANT();
+                INSERT INTO ED_UPLOADS.LOG_CHARGEMENT_ERREUR
                     (ID_EXECUTION, ID_REGLE, STAGE, NOM_FICHIER, TABLE_CIBLE, NIVEAU, CODE_ANOMALIE, MESSAGE, DT_ANOMALIE)
                 SELECT :v_run, ID_REGLE, STAGE, NOM_FICHIER, :v_table_complete, 'ERREUR', :v_code_table, :v_msg_table, :v_maintenant
-                  FROM BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_CORRESPONDANCE
+                  FROM ED_UPLOADS.TMP_CHGT_CORRESPONDANCE
                  WHERE NB_REGLES = 1 AND NOT DEJA_CHARGE AND TABLE_COMPLETE = :v_table_complete;
 
-                MERGE INTO BD_LEGACY_SDD_C3.BSPOC.LOG_CHARGEMENT_FICHIER l
+                MERGE INTO ED_UPLOADS.LOG_CHARGEMENT_FICHIER l
                 USING (SELECT ID_REGLE, STAGE, NOM_FICHIER
-                         FROM BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_CORRESPONDANCE
+                         FROM ED_UPLOADS.TMP_CHGT_CORRESPONDANCE
                         WHERE NB_REGLES = 1 AND NOT DEJA_CHARGE AND TABLE_COMPLETE = :v_table_complete) s
                    ON l.ID_EXECUTION = :v_run AND l.STAGE = s.STAGE AND l.NOM_FICHIER = s.NOM_FICHIER
                   AND l.TABLE_CIBLE = :v_table_complete
@@ -494,18 +502,18 @@ BEGIN
                     ECART_LIGNES = l.NB_LIGNES_FICHIER, TABLE_CREEE = FALSE,
                     MESSAGE = :v_code_table || ' : ' || :v_msg_table, DT_FIN = :v_maintenant
                 WHEN NOT MATCHED THEN INSERT
-                    (ID_EXECUTION, ID_REGLE, STAGE, NOM_FICHIER, TABLE_CIBLE, MODE_CHARGEMENT, STATUT, NB_LIGNES_TABLE_FINALE,
-                     NB_ERREURS, NB_AVERTISSEMENTS, TABLE_CREEE, MESSAGE, DT_DEBUT, DT_FIN)
-                VALUES (:v_run, s.ID_REGLE, s.STAGE, s.NOM_FICHIER, :v_table_complete, :v_mode, 'ERREUR', 0,
+                    (ID_EXECUTION, ID_REGLE, STAGE, NOM_FICHIER, TABLE_CIBLE, MODE_CHARGEMENT, MODE_SIMULATION, STATUT,
+                     NB_LIGNES_TABLE_FINALE, NB_ERREURS, NB_AVERTISSEMENTS, TABLE_CREEE, MESSAGE, DT_DEBUT, DT_FIN)
+                VALUES (:v_run, s.ID_REGLE, s.STAGE, s.NOM_FICHIER, :v_table_complete, :v_mode, :v_dry, 'ERREUR', 0,
                         1, 0, FALSE, :v_code_table || ' : ' || :v_msg_table, :v_maintenant, :v_maintenant);
             END IF;
 
-            DROP TABLE IF EXISTS BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_CIBLE;
-            DROP TABLE IF EXISTS BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_COLONNES_CIBLE;
+            DROP TABLE IF EXISTS ED_UPLOADS.TMP_CHGT_CIBLE;
+            DROP TABLE IF EXISTS ED_UPLOADS.TMP_CHGT_COLONNES_CIBLE;
         END FOR;
 
         -- CSV temporaires issus des XLSX : sous-dossier _conversion_chgt/<id_execution>/ de chaque stage source
-        CALL BD_LEGACY_SDD_C3.BSPOC.SP_CHGT_NETTOYER_CONVERSIONS(:v_run);
+        CALL ED_UPLOADS.SP_CHGT_NETTOYER_CONVERSIONS(:v_run);
 
         -- -------------------------------------------------------------
         -- 4. Clôture de l'exécution
@@ -519,7 +527,7 @@ BEGIN
                COALESCE(SUM(NB_AVERTISSEMENTS), 0),
                COALESCE(SUM(NB_LIGNES_TABLE_FINALE), 0)
           INTO :v_nb_charges, :v_nb_deja, :v_nb_erreur, :v_nb_annules, :v_nb_nr, :v_nb_amb, :v_nb_avert, :v_nb_lignes
-          FROM BD_LEGACY_SDD_C3.BSPOC.LOG_CHARGEMENT_FICHIER
+          FROM ED_UPLOADS.LOG_CHARGEMENT_FICHIER
          WHERE ID_EXECUTION = :v_run;
 
         IF (v_nb_recus = 0) THEN
@@ -543,24 +551,37 @@ BEGIN
             'nb_fichiers_ambigus', v_nb_amb, 'nb_avertissements', v_nb_avert,
             'nb_lignes_chargees', v_nb_lignes);
 
-        DROP TABLE IF EXISTS BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_FICHIERS;
-        DROP TABLE IF EXISTS BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_CORRESPONDANCE;
+        DROP TABLE IF EXISTS ED_UPLOADS.TMP_CHGT_FICHIERS;
+        DROP TABLE IF EXISTS ED_UPLOADS.TMP_CHGT_CORRESPONDANCE;
     EXCEPTION
         WHEN OTHER THEN
-            -- Erreur inattendue : tables temporaires supprimées, erreur relancée (visible côté Airflow)
+            -- Erreur inattendue : fichiers de l'appel encore EN_COURS ou VALIDE passés en ERREUR (sinon la vue
+            -- V_CHARGEMENT_EXECUTION montrerait l'appel en cours pour toujours), tables temporaires supprimées,
+            -- erreur relancée (visible côté Airflow)
             v_err := SQLERRM;
             ROLLBACK;
-            DROP TABLE IF EXISTS BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_CIBLE;
-            DROP TABLE IF EXISTS BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_COLONNES_CIBLE;
+            BEGIN
+                UPDATE ED_UPLOADS.LOG_CHARGEMENT_FICHIER
+                   SET STATUT = 'ERREUR', NB_ERREURS = COALESCE(NB_ERREURS, 0) + 1, NB_LIGNES_TABLE_FINALE = 0,
+                       ECART_LIGNES = NB_LIGNES_FICHIER, MODE_SIMULATION = COALESCE(MODE_SIMULATION, :v_dry),
+                       MESSAGE = LEFT('Erreur imprevue de SP_CHARGER_FICHIERS : ' || :v_err, 10000),
+                       DT_FIN = ED_UPLOADS.FN_CHGT_MAINTENANT()
+                 WHERE ID_EXECUTION = :v_run AND STATUT IN ('EN_COURS', 'VALIDE');
+            EXCEPTION
+                WHEN OTHER THEN
+                    NULL;   -- ne pas masquer l'erreur d'origine
+            END;
+            DROP TABLE IF EXISTS ED_UPLOADS.TMP_CHGT_CIBLE;
+            DROP TABLE IF EXISTS ED_UPLOADS.TMP_CHGT_COLONNES_CIBLE;
             -- CSV temporaires issus des XLSX
             BEGIN
-                CALL BD_LEGACY_SDD_C3.BSPOC.SP_CHGT_NETTOYER_CONVERSIONS(:v_run);
+                CALL ED_UPLOADS.SP_CHGT_NETTOYER_CONVERSIONS(:v_run);
             EXCEPTION
                 WHEN OTHER THEN
                     NULL;
             END;
-            DROP TABLE IF EXISTS BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_FICHIERS;
-            DROP TABLE IF EXISTS BD_LEGACY_SDD_C3.BSPOC.TMP_CHGT_CORRESPONDANCE;
+            DROP TABLE IF EXISTS ED_UPLOADS.TMP_CHGT_FICHIERS;
+            DROP TABLE IF EXISTS ED_UPLOADS.TMP_CHGT_CORRESPONDANCE;
             RAISE;
     END;
 
