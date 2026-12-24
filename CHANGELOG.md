@@ -23,6 +23,7 @@
 **Robustesse**
 - Règle contrôlée avant lecture du fichier : clé `OPTIONS` inconnue (faute de frappe), valeur illisible, séparateur de plus d'un caractère, mode inconnu, nom de table mal formé (y compris plus de 3 parties) => `CONFIG_INVALIDE` avec la liste des problèmes, au lieu d'un réglage ignoré en silence.
 - Nouveau cas de test 20 (clé `OPTIONS` mal orthographiée).
+- `LISTAGG` sur zéro ligne renvoie `''` et non `NULL` dans Snowflake : les listes construites ainsi sont passées par `NULLIF(..., '')` avant d'être testées (faux `CONFIG_INVALIDE` sur une règle sans `OPTIONS`, colonnes sans nom, contrôles de données, déduction des types, table sans colonne technique).
 
 **Lisibilité**
 - `FN_CHGT_MAINTENANT()` remplace les 12 répétitions de `CONVERT_TIMEZONE('Europe/Paris', ...)`.

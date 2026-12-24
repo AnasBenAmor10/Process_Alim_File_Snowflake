@@ -171,10 +171,10 @@ BEGIN
            :v_accepte_vide, :v_seuil_rejet, :v_config_ko
       FROM ED_UPLOADS.META_CHARGEMENT_FICHIER r,
            (SELECT COALESCE(OBJECT_AGG(LOWER(f.KEY), f.VALUE), OBJECT_CONSTRUCT()) AS OPT,
-                   LISTAGG(IFF(LOWER(f.KEY) IN ('encodage', 'delimiteur_texte', 'valeurs_null', 'separateur_decimal',
+                   NULLIF(LISTAGG(IFF(LOWER(f.KEY) IN ('encodage', 'delimiteur_texte', 'valeurs_null', 'separateur_decimal',
                                                 'format_date', 'format_timestamp', 'supprimer_espaces', 'lignes_a_ignorer',
                                                 'accepter_fichier_vide', 'seuil_lignes_rejetees', 'typage_creation', 'format'),
-                               NULL, f.KEY), ', ') AS INCONNUES
+                               NULL, f.KEY), ', '), '') AS INCONNUES   -- LISTAGG sans ligne ou sans clé inconnue = '' et non NULL
               FROM ED_UPLOADS.META_CHARGEMENT_FICHIER r2,
                    LATERAL FLATTEN(INPUT => r2.OPTIONS) f
              WHERE r2.ID_REGLE = :P_ID_REGLE
@@ -409,6 +409,7 @@ BEGIN
           INTO :v_union
           FROM ED_UPLOADS.TMP_CHGT_COLONNES_FICHIER
          WHERE NOM_NORMALISE IS NULL AND :v_avec_entete;
+        v_union := NULLIF(v_union, '');   -- LISTAGG sans ligne renvoie '' et non NULL
         IF (v_union IS NOT NULL) THEN
             v_sql := 'INSERT INTO ED_UPLOADS.TMP_CHGT_ANOMALIES '
                   || '(NIVEAU, CODE_ANOMALIE, COLONNE, NB_LIGNES, NUMERO_LIGNE, EXEMPLE_VALEUR, MESSAGE) ' || v_union;
@@ -474,6 +475,7 @@ BEGIN
             CREATE OR REPLACE TEMPORARY TABLE ED_UPLOADS.TMP_CHGT_INFERENCE
                 (POS NUMBER, TYPE_BASE VARCHAR, TYPE_SQL VARCHAR, ECH NUMBER);
 
+            v_union := NULL;
             IF (v_typage = 'INFERE' AND v_nb_donnees > 0) THEN
                 SELECT LISTAGG(
                            'SELECT ' || POS_FICHIER || ' AS POS, COUNT(s) AS NB, '
@@ -492,7 +494,10 @@ BEGIN
                   INTO :v_union
                   FROM ED_UPLOADS.TMP_CHGT_COLONNES_FICHIER
                  WHERE (NOM_NORMALISE IS NOT NULL) AND POS_FICHIER <= :v_nb_col_min;
+                v_union := NULLIF(v_union, '');   -- LISTAGG sans ligne renvoie '' et non NULL
+            END IF;
 
+            IF (v_typage = 'INFERE' AND v_nb_donnees > 0 AND v_union IS NOT NULL) THEN
                 v_sql := 'INSERT INTO ED_UPLOADS.TMP_CHGT_INFERENCE (POS, TYPE_BASE, TYPE_SQL, ECH) '
                       || 'SELECT POS, '
                       || 'CASE WHEN NB = 0 THEN ''TEXT'' WHEN NB_ENT + NB_DEC = NB THEN ''NUMBER'' WHEN NB_DATE = NB THEN ''DATE'' '
@@ -680,6 +685,7 @@ BEGIN
                  WHERE NOT NULLABLE
                );
 
+        v_union := NULLIF(v_union, '');   -- LISTAGG sans ligne renvoie '' et non NULL
         IF (v_union IS NOT NULL AND v_nb_donnees > 0) THEN
             v_sql := 'INSERT INTO ED_UPLOADS.TMP_CHGT_ANOMALIES '
                   || '(NIVEAU, CODE_ANOMALIE, COLONNE, NB_LIGNES, NUMERO_LIGNE, EXEMPLE_VALEUR, MESSAGE) '
@@ -715,6 +721,8 @@ BEGIN
           FROM ED_UPLOADS.TMP_CHGT_COLONNES_CIBLE
          WHERE TECHNIQUE;
 
+        v_tech_cols := NULLIF(v_tech_cols, '');   -- table sans colonne technique : LISTAGG renvoie ''
+        v_tech_vals := NULLIF(v_tech_vals, '');
         v_sql := 'INSERT INTO ED_UPLOADS.TMP_CHGT_CIBLE (' || v_ins_cols
               || IFF(v_tech_cols IS NULL, '', ', ' || v_tech_cols) || ') '
               || 'SELECT ' || v_ins_vals || IFF(v_tech_vals IS NULL, '', ', ' || v_tech_vals)
