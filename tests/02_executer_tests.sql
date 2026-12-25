@@ -31,6 +31,8 @@ DROP TABLE IF EXISTS ED_UPLOADS.TEST_CHGT_VENTE;
 DROP TABLE IF EXISTS ED_UPLOADS.TEST_CHGT_STOCK;
 DROP TABLE IF EXISTS ED_UPLOADS.TEST_CHGT_MOUVEMENT;
 DROP TABLE IF EXISTS ED_UPLOADS.TEST_CHGT_CONFIG;
+DROP TABLE IF EXISTS ED_UPLOADS.TEST_CHGT_COMMANDE;
+DROP TABLE IF EXISTS ED_UPLOADS.TEST_CHGT_DOUBLON;
 
 -- Tables existantes avant chargement (les autres seront créées par la procédure)
 CREATE TABLE TEST_CHGT_CLIENT (
@@ -48,6 +50,13 @@ CREATE TABLE TEST_CHGT_STOCK (
     QUANTITE    NUMBER(10,0),
     NOM_FICHIER VARCHAR(1000),
     DT_INSERT   TIMESTAMP_NTZ
+);
+
+CREATE TABLE TEST_CHGT_COMMANDE (
+    ID            NUMBER(10,0) NOT NULL,
+    LIBELLE       VARCHAR(30),
+    MONTANT       NUMBER(10,2),
+    DATE_COMMANDE DATE
 );
 
 -- ---------------------------------------------------------------------
@@ -73,7 +82,18 @@ SELECT $STAGE_TEST_N, $DOSSIER_TEST || 'mouvements_.*[.]csv', 'ED_UPLOADS.TEST_C
 UNION ALL
 -- Règle volontairement mal renseignée (clé OPTIONS inconnue) : doit sortir CONFIG_INVALIDE
 SELECT $STAGE_TEST_N, $DOSSIER_TEST || 'config_.*[.]csv', 'ED_UPLOADS.TEST_CHGT_CONFIG', ';', 1, NULL, 'OVERWRITE',
-       PARSE_JSON('{"encodgae": "UTF8"}'), 'TEST config : cle mal orthographiee';
+       PARSE_JSON('{"encodgae": "UTF8"}'), 'TEST config : cle mal orthographiee'
+UNION ALL
+-- Seuil de lignes écartées par défaut (5 %)
+SELECT $STAGE_TEST_N, $DOSSIER_TEST || 'commandes_.*[.]csv', 'ED_UPLOADS.TEST_CHGT_COMMANDE', ';', 1, NULL, 'OVERWRITE',
+       PARSE_JSON('{"separateur_decimal": ",", "format_date": "DD/MM/YYYY"}'), 'TEST commandes : table existante, seuil par defaut 5 %'
+UNION ALL
+-- Deux règles pour les mêmes fichiers : doivent sortir AMBIGU
+SELECT $STAGE_TEST_N, $DOSSIER_TEST || 'doublon_.*[.]csv', 'ED_UPLOADS.TEST_CHGT_DOUBLON', ';', 1, NULL, 'OVERWRITE',
+       NULL, 'TEST doublon : regle 1'
+UNION ALL
+SELECT $STAGE_TEST_N, $DOSSIER_TEST || 'doublon_[0-9]+_.*[.]csv', 'ED_UPLOADS.TEST_CHGT_DOUBLON', ';', 1, NULL, 'OVERWRITE',
+       NULL, 'TEST doublon : regle 2';
 
 -- ---------------------------------------------------------------------
 -- 3. Appels (P_ERREUR_SI_KO = FALSE : la procédure rend son JSON même en cas d'erreur)
@@ -107,34 +127,46 @@ CALL ED_UPLOADS.SP_CHARGER_FICHIERS(ARRAY_CONSTRUCT(OBJECT_CONSTRUCT('stage', $S
 CALL ED_UPLOADS.SP_CHARGER_FICHIERS(ARRAY_CONSTRUCT('@' || $STAGE_TEST_N || '/tests_chargement/clients_19_simulation.csv'), NULL, TRUE, FALSE);
 -- 20 : règle mal renseignée (clé OPTIONS inconnue) => CONFIG_INVALIDE, rien n'est créé
 CALL ED_UPLOADS.SP_CHARGER_FICHIERS(ARRAY_CONSTRUCT('@' || $STAGE_TEST_N || '/tests_chargement/config_20_cle_inconnue.csv'), NULL, FALSE, FALSE);
+-- 21 à 24 : lignes écartées, seuil par défaut 5 % (table TEST_CHGT_COMMANDE)
+CALL ED_UPLOADS.SP_CHARGER_FICHIERS(ARRAY_CONSTRUCT('@' || $STAGE_TEST_N || '/tests_chargement/commandes_21_partiel_sous_seuil.csv'), NULL, FALSE, FALSE);
+CALL ED_UPLOADS.SP_CHARGER_FICHIERS(ARRAY_CONSTRUCT('@' || $STAGE_TEST_N || '/tests_chargement/commandes_22_seuil_depasse.csv'), NULL, FALSE, FALSE);
+CALL ED_UPLOADS.SP_CHARGER_FICHIERS(ARRAY_CONSTRUCT('@' || $STAGE_TEST_N || '/tests_chargement/commandes_23_ligne_illisible.csv'), NULL, FALSE, FALSE);
+CALL ED_UPLOADS.SP_CHARGER_FICHIERS(ARRAY_CONSTRUCT('@' || $STAGE_TEST_N || '/tests_chargement/commandes_24_plusieurs_defauts.csv'), NULL, FALSE, FALSE);
+-- 25 : deux règles correspondent au fichier
+CALL ED_UPLOADS.SP_CHARGER_FICHIERS(ARRAY_CONSTRUCT('@' || $STAGE_TEST_N || '/tests_chargement/doublon_25_ambigu.csv'), NULL, FALSE, FALSE);
 
 -- ---------------------------------------------------------------------
 -- 4. Résultats
 -- ---------------------------------------------------------------------
 -- 4.1 Attendu / obtenu, un cas par ligne : la colonne RESULTAT doit valoir OK partout
-WITH ATTENDU (NUM_TEST, FICHIER, CAS, STATUT_ATTENDU, CODE_ATTENDU) AS (
+WITH ATTENDU (NUM_TEST, FICHIER, CAS, STATUT_ATTENDU, CODE_ATTENDU, MESSAGE_CONTIENT) AS (
     SELECT * FROM VALUES
-    ('01', 'clients_01_ok.csv',                      'CSV conforme',                                 'CHARGE',                    NULL),
-    ('02', 'clients_02_colonne_manquante.csv',       'Colonne de la table absente du fichier',       'ERREUR',                    'COLONNE_MANQUANTE'),
-    ('03', 'clients_03_colonne_en_plus.csv',         'Colonne en plus dans le fichier',              'CHARGE_AVEC_AVERTISSEMENT', 'COLONNE_EN_PLUS'),
-    ('04', 'clients_04_ordre_change.csv',            'Ordre des colonnes change',                    'ERREUR',                    'ORDRE_COLONNES_CHANGE'),
-    ('05', 'clients_05_type_change.csv',             'Type incompatible, toutes les lignes',         'ERREUR',                    'TYPE_INCOMPATIBLE'),
-    ('06', 'clients_06_vide.csv',                    'Fichier sans donnees',                         'ERREUR',                    'FICHIER_VIDE'),
-    ('07', 'clients_07_valeur_nulle.csv',            'NOT NULL vide, 1 ligne ecartee sur 2',         'CHARGE_AVEC_AVERTISSEMENT', 'VALEUR_NULLE_INTERDITE'),
-    ('08', 'clients_08_lignes_mal_formees.csv',      '2 lignes ecartees sur 3, au-dela de 50 %',     'ERREUR',                    'TROP_DE_LIGNES_ECARTEES'),
-    ('09', 'clients_09_longueur.csv',                'Texte trop long, toutes les lignes',           'ERREUR',                    'LONGUEUR_DEPASSEE'),
-    ('10', 'clients_10_decimales.csv',               'Decimales en trop, toutes les lignes',         'ERREUR',                    'DECIMALES_EN_TROP'),
-    ('11', 'clients_11_entete_libre_ligne_vide.csv', 'En-tete accents/espaces/BOM + lignes vides',  'CHARGE_AVEC_AVERTISSEMENT', 'LIGNES_VIDES'),
-    ('12a', 'clients_12a_ok.csv',                    'Fichier valide, autre fichier KO',             'ANNULE',                    NULL),
-    ('12b', 'clients_12b_ko.csv',                    'Fichier KO dans un lot',                       'ERREUR',                    'COLONNE_MANQUANTE'),
-    ('13', 'produits_13_table_absente.csv',          'Table absente creee (types deduits)',          'CHARGE',                    'TABLE_CREEE'),
-    ('14', 'ventes_14_xlsx_avec_titre.xlsx',         'XLSX converti, titre avant en-tete',           'CHARGE',                    'TABLE_CREEE'),
-    ('15', 'ventes_15_feuille_absente.xlsx',         'XLSX sans la feuille attendue',                'ERREUR',                    'CONVERSION_XLSX'),
-    ('16', 'stock_16_sans_entete.csv',               'Sans en-tete, par position',                   'CHARGE',                    NULL),
-    ('17', 'mouvements_17_append.csv',               'APPEND rejoue (2e appel)',                     'DEJA_CHARGE',               NULL),
-    ('18', 'inconnu_18.txt',                         'Aucune regle',                                 'NON_RECONNU',               'FICHIER_NON_RECONNU'),
-    ('19', 'clients_19_simulation.csv',              'Simulation',                                   'A_CHARGER',                 NULL),
-    ('20', 'config_20_cle_inconnue.csv',             'Cle OPTIONS mal orthographiee',                'ERREUR',                    'CONFIG_INVALIDE')
+    ('01', 'clients_01_ok.csv',                      'CSV conforme',                                 'CHARGE',                    NULL, NULL),
+    ('02', 'clients_02_colonne_manquante.csv',       'Colonne de la table absente du fichier',       'ERREUR',                    'COLONNE_MANQUANTE', NULL),
+    ('03', 'clients_03_colonne_en_plus.csv',         'Colonne en plus dans le fichier',              'CHARGE_AVEC_AVERTISSEMENT', 'COLONNE_EN_PLUS', NULL),
+    ('04', 'clients_04_ordre_change.csv',            'Ordre des colonnes change',                    'ERREUR',                    'ORDRE_COLONNES_CHANGE', NULL),
+    ('05', 'clients_05_type_change.csv',             'Type incompatible, toutes les lignes',         'ERREUR',                    'TYPE_INCOMPATIBLE', NULL),
+    ('06', 'clients_06_vide.csv',                    'Fichier sans donnees',                         'ERREUR',                    'FICHIER_VIDE', NULL),
+    ('07', 'clients_07_valeur_nulle.csv',            'NOT NULL vide, 1 ligne ecartee sur 2',         'CHARGE_AVEC_AVERTISSEMENT', 'VALEUR_NULLE_INTERDITE', NULL),
+    ('08', 'clients_08_lignes_mal_formees.csv',      '2 lignes ecartees sur 3, au-dela de 50 %',     'ERREUR',                    'TROP_DE_LIGNES_ECARTEES', NULL),
+    ('09', 'clients_09_longueur.csv',                'Texte trop long, toutes les lignes',           'ERREUR',                    'LONGUEUR_DEPASSEE', NULL),
+    ('10', 'clients_10_decimales.csv',               'Decimales en trop, toutes les lignes',         'ERREUR',                    'DECIMALES_EN_TROP', NULL),
+    ('11', 'clients_11_entete_libre_ligne_vide.csv', 'En-tete accents/espaces/BOM + lignes vides',  'CHARGE_AVEC_AVERTISSEMENT', 'LIGNES_VIDES', NULL),
+    ('12a', 'clients_12a_ok.csv',                    'Fichier valide, autre fichier KO',             'ANNULE',                    NULL, NULL),
+    ('12b', 'clients_12b_ko.csv',                    'Fichier KO dans un lot',                       'ERREUR',                    'COLONNE_MANQUANTE', NULL),
+    ('13', 'produits_13_table_absente.csv',          'Table absente creee (types deduits)',          'CHARGE',                    'TABLE_CREEE', NULL),
+    ('14', 'ventes_14_xlsx_avec_titre.xlsx',         'XLSX converti, titre avant en-tete',           'CHARGE',                    'TABLE_CREEE', NULL),
+    ('15', 'ventes_15_feuille_absente.xlsx',         'XLSX sans la feuille attendue',                'ERREUR',                    'CONVERSION_XLSX', NULL),
+    ('16', 'stock_16_sans_entete.csv',               'Sans en-tete, par position',                   'CHARGE',                    NULL, NULL),
+    ('17', 'mouvements_17_append.csv',               'APPEND rejoue (2e appel)',                     'DEJA_CHARGE',               NULL, NULL),
+    ('18', 'inconnu_18.txt',                         'Aucune regle',                                 'NON_RECONNU',               'FICHIER_NON_RECONNU', NULL),
+    ('19', 'clients_19_simulation.csv',              'Simulation',                                   'A_CHARGER',                 NULL, NULL),
+    ('20', 'config_20_cle_inconnue.csv',             'Cle OPTIONS mal orthographiee',                'ERREUR',                    'CONFIG_INVALIDE', NULL),
+    ('21', 'commandes_21_partiel_sous_seuil.csv',    '1 ligne en defaut sur 40 (2,5 %)',             'CHARGE_AVEC_AVERTISSEMENT', 'TYPE_INCOMPATIBLE',      '39 ligne(s) chargee(s) sur 40'),
+    ('22', 'commandes_22_seuil_depasse.csv',         '2 lignes en defaut sur 20 (10 %)',             'ERREUR',                    'TROP_DE_LIGNES_ECARTEES', 'Erreurs : TROP_DE_LIGNES_ECARTEES'),
+    ('23', 'commandes_23_ligne_illisible.csv',       '1 ligne illisible par COPY sur 40',            'CHARGE_AVEC_AVERTISSEMENT', 'LIGNES_REJETEES',        '39 ligne(s) chargee(s)'),
+    ('24', 'commandes_24_plusieurs_defauts.csv',     '3 lignes en defaut sur 100 (3 %)',             'CHARGE_AVEC_AVERTISSEMENT', 'LONGUEUR_DEPASSEE',      '97 ligne(s) chargee(s) sur 100'),
+    ('25', 'doublon_25_ambigu.csv',                  'Deux regles correspondent',                    'AMBIGU',                    'FICHIER_AMBIGU',         'Plusieurs regles actives')
 ),
 OBTENU AS (
     SELECT *
@@ -154,9 +186,10 @@ CODES AS (
      GROUP BY o.NOM_FICHIER
 )
 SELECT a.NUM_TEST, a.CAS, a.FICHIER, a.STATUT_ATTENDU, o.STATUT AS STATUT_OBTENU, a.CODE_ATTENDU, c.CODES_OBTENUS,
-       o.NB_LIGNES_FICHIER, o.NB_LIGNES_TABLE_FINALE, o.ECART_LIGNES, o.MESSAGE,
+       o.NB_LIGNES_FICHIER, o.NB_LIGNES_TABLE_FINALE, o.ECART_LIGNES, a.MESSAGE_CONTIENT, o.MESSAGE,
        IFF(o.STATUT = a.STATUT_ATTENDU
-           AND (a.CODE_ATTENDU IS NULL OR CONTAINS(COALESCE(c.CODES_OBTENUS, ''), a.CODE_ATTENDU)), 'OK', 'KO') AS RESULTAT
+           AND (a.CODE_ATTENDU IS NULL OR CONTAINS(COALESCE(c.CODES_OBTENUS, ''), a.CODE_ATTENDU))
+           AND (a.MESSAGE_CONTIENT IS NULL OR CONTAINS(COALESCE(o.MESSAGE, ''), a.MESSAGE_CONTIENT)), 'OK', 'KO') AS RESULTAT
   FROM ATTENDU a
   LEFT JOIN OBTENU o ON o.NOM_FICHIER = $DOSSIER_TEST || a.FICHIER
   LEFT JOIN CODES  c ON c.NOM_FICHIER = $DOSSIER_TEST || a.FICHIER
@@ -176,6 +209,9 @@ DESCRIBE TABLE ED_UPLOADS.TEST_CHGT_VENTE;
 SELECT * FROM ED_UPLOADS.TEST_CHGT_STOCK;
 -- TEST_CHGT_MOUVEMENT : 2 lignes (et non 4 : le 2e appel a été ignoré)
 SELECT COUNT(*) AS NB_LIGNES_ATTENDU_2 FROM ED_UPLOADS.TEST_CHGT_MOUVEMENT;
+-- TEST_CHGT_COMMANDE : 97 lignes (dernier chargement = test 24) ; IDs 20, 50 et 80 absents
+SELECT COUNT(*) AS NB_LIGNES_ATTENDU_97, COUNT_IF(ID IN (20, 50, 80)) AS NB_ECARTEES_PRESENTES_ATTENDU_0
+  FROM ED_UPLOADS.TEST_CHGT_COMMANDE;
 
 -- 4.3 Détail des anomalies des tests
 SELECT NOM_FICHIER, NIVEAU, CODE_ANOMALIE, COLONNE, NB_LIGNES, NUMERO_LIGNE, EXEMPLE_VALEUR, MESSAGE

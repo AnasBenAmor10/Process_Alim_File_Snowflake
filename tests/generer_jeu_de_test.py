@@ -44,7 +44,30 @@ fichiers = {
     'config_20_cle_inconnue.csv':        f'{ENTETE}\n1;Config;15/03/1985;10\n',
     # Aucune règle
     'inconnu_18.txt':                    'ceci ne correspond a aucune regle\n',
+    # Deux règles actives pour le même fichier => AMBIGU
+    'doublon_25_ambigu.csv':             'ID;NOM\n1;Doublon\n',
 }
+
+# Règle COMMANDE : table existante TEST_CHGT_COMMANDE, seuil de lignes écartées par défaut (5 %)
+ENTETE_CMD = 'ID;LIBELLE;MONTANT;DATE_COMMANDE'
+def commandes(n, remplacer=None):
+    """n lignes valides ; remplacer = {numero_de_ligne_de_donnees: ligne_en_defaut}."""
+    remplacer = remplacer or {}
+    lignes = [remplacer.get(i, f'{i};Article {i};{i},50;{(i % 28) + 1:02d}/12/2026') for i in range(1, n + 1)]
+    return ENTETE_CMD + '\n' + '\n'.join(lignes) + '\n'
+
+fichiers.update({
+    # 1 ligne sur 40 avec un montant non numérique (2,5 %) : chargé en avertissement, 39 lignes
+    'commandes_21_partiel_sous_seuil.csv': commandes(40, {15: '15;Article 15;abc;16/12/2026'}),
+    # 2 lignes sur 20 en défaut (10 %) : au-delà de 5 %, fichier refusé
+    'commandes_22_seuil_depasse.csv':      commandes(20, {5: '5;Article 5;x;06/12/2026', 12: '12;Article 12;y;13/12/2026'}),
+    # 1 ligne illisible par COPY (caractère après un guillemet fermant) sur 40 : chargé en avertissement
+    'commandes_23_ligne_illisible.csv':    commandes(40, {10: '10;"Article 10"x;10,50;11/12/2026'}),
+    # 3 lignes en défaut sur 100 (texte trop long, ID vide en NOT NULL, champ en trop) : 97 lignes chargées
+    'commandes_24_plusieurs_defauts.csv':  commandes(100, {20: '20;' + 'L' * 40 + ';20,50;21/12/2026',
+                                                           50: ';Article 50;50,50;23/12/2026',
+                                                           80: '80;Article 80;80,50;25/12/2026;en trop'}),
+})
 
 def xlsx(feuille, lignes):
     wb = Workbook()

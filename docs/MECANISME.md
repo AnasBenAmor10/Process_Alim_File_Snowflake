@@ -247,8 +247,8 @@ Pas besoin d'être propriétaire des tables finales : il n'y a plus de `SWAP`.
 
 Aucun stage n'est créé : en haut des deux scripts, `SET STAGE_TEST` reçoit le nom complet de ton stage existant (interne, accessible en écriture). Les tests ne touchent que son sous-dossier `tests_chargement/` et les règles nommées `TEST ...`.
 
-1. `tests/01_deposer_fichiers.sql` vide `tests_chargement/` puis y dépose 20 fichiers d'exemple (générés par `tests/generer_jeu_de_test.py`, déjà présents dans `tests/fichiers/`).
-2. `tests/02_executer_tests.sql` crée les tables et règles de test (`TEST_CHGT_*`), lance les 20 cas et affiche :
+1. `tests/01_deposer_fichiers.sql` vide `tests_chargement/` puis y dépose 26 fichiers d'exemple (générés par `tests/generer_jeu_de_test.py`, déjà présents dans `tests/fichiers/`).
+2. `tests/02_executer_tests.sql` crée les tables et règles de test (`TEST_CHGT_*`), lance les 25 cas et affiche :
    - un tableau attendu / obtenu avec une colonne `RESULTAT` (`OK` ou `KO`) ;
    - le contenu des tables de test ;
    - les anomalies et les exécutions.
@@ -275,6 +275,13 @@ Aucun stage n'est créé : en haut des deux scripts, `SET STAGE_TEST` reçoit le
 | 18 | `inconnu_18.txt` | Aucune règle | `NON_RECONNU` |
 | 19 | `clients_19_simulation.csv` | Simulation | `A_CHARGER`, table inchangée |
 | 20 | `config_20_cle_inconnue.csv` | Clé `OPTIONS` mal orthographiée | `ERREUR`, `CONFIG_INVALIDE` |
+| 21 | `commandes_21_partiel_sous_seuil.csv` | 1 ligne en défaut sur 40 (2,5 %), seuil par défaut | `CHARGE_AVEC_AVERTISSEMENT`, `TYPE_INCOMPATIBLE` (39 lignes chargées) |
+| 22 | `commandes_22_seuil_depasse.csv` | 2 lignes en défaut sur 20 (10 %) | `ERREUR`, `TROP_DE_LIGNES_ECARTEES` |
+| 23 | `commandes_23_ligne_illisible.csv` | 1 ligne illisible par `COPY` sur 40 | `CHARGE_AVEC_AVERTISSEMENT`, `LIGNES_REJETEES` |
+| 24 | `commandes_24_plusieurs_defauts.csv` | 3 lignes en défaut sur 100 (texte trop long, ID vide, champ en trop) | `CHARGE_AVEC_AVERTISSEMENT` (97 lignes chargées) |
+| 25 | `doublon_25_ambigu.csv` | Deux règles correspondent | `AMBIGU`, `FICHIER_AMBIGU` |
+
+Le résultat attendu de chaque cas (statut, codes, début du `MESSAGE`) est détaillé dans [`tests/CAS_DE_TEST.md`](../tests/CAS_DE_TEST.md).
 
 En fin de script, un appel commenté vérifie le comportement Airflow : avec `P_ERREUR_SI_KO = TRUE`, il doit lever l'erreur `-20001` après avoir tout journalisé.
 

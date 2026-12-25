@@ -7,6 +7,7 @@
 - La base n'est écrite que dans les `USE DATABASE` / `USE SCHEMA` en tête de chaque script ; les `CREATE` portent le nom seul ; le code des procédures préfixe par le schéma seul (`ED_UPLOADS.xxx`). La session qui appelle (Airflow) doit donc avoir `BD_LEGACY_SDD_C3` comme base courante ; une `TABLE_CIBLE` sans base est complétée avec la base courante.
 - `sql/00_reprise_depuis_bspoc.sql` (remplace `sql/00_migration_v2_vers_v3.sql`) : recrée la table de règles dans `ED_UPLOADS` et y recopie les règles de `BSPOC` (V2 convertie ou V3 copiée, mêmes `ID_REGLE`, schéma des tables cibles gardé en clair), clone l'historique `LOG_CHARGEMENT_FICHIER`. Rien n'est supprimé dans `BSPOC`.
 
+- Jeu de test : 5 nouveaux cas (21 à 25) sur le seuil par défaut de 5 % (sous le seuil, au-delà, ligne illisible, plusieurs défauts sur 100 lignes) et un fichier `AMBIGU` ; contrôle du début du `MESSAGE` dans l'attendu / obtenu ; `tests/CAS_DE_TEST.md` donne le résultat attendu de chaque cas.
 - Dossier `livrable/` : script complet, guide rapide et architecture réunis pour la remise.
 - `livrable/ED_UPLOADS_SCRIPT_COMPLET.sql` (d'abord dans `sql/`) : `sql/01` à `sql/04` réunis en un seul script (Run All), exemples de `sql/05` en commentaire ; `sql/00` et `sql/06` n'y sont pas (reprises à lancer une seule fois).
 

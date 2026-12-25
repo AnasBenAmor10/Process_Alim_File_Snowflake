@@ -37,7 +37,7 @@ Le tableau complet des contrôles et des codes d'anomalie est dans [`docs/MECANI
 | [`sql/05_exemple_utilisation.sql`](sql/05_exemple_utilisation.sql) | Exemples de règles, d'appels et de requêtes de suivi |
 | [`sql/00_reprise_depuis_bspoc.sql`](sql/00_reprise_depuis_bspoc.sql) | Reprise des règles et de l'historique depuis l'ancien emplacement `BSPOC` (V2 ou V3), sans rien y supprimer, à lancer avant `sql/01` |
 | [`sql/06_migration_v1.sql`](sql/06_migration_v1.sql) | Reprise des règles et de l'historique de la version 1 |
-| [`tests/`](tests) | Jeu de test prêt à lancer : 21 fichiers d'exemple et le script attendu / obtenu |
+| [`tests/`](tests) | Jeu de test prêt à lancer : 26 fichiers d'exemple (25 cas), le script attendu / obtenu, et [`tests/CAS_DE_TEST.md`](tests/CAS_DE_TEST.md) (résultat attendu de chaque cas, comment lancer) |
 | [`CHANGELOG.md`](CHANGELOG.md) | Changements par rapport à la version 1 |
 
 ## Appel
