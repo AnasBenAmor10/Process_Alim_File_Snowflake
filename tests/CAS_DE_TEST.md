@@ -69,3 +69,24 @@ Les règles de test :
 1. Ajouter le fichier dans `tests/generer_jeu_de_test.py`.
 2. Relancer `python3 tests/generer_jeu_de_test.py`, qui régénère `tests/fichiers/` et `tests/01`.
 3. Dans `tests/02`, ajouter le `CALL` et la ligne attendue de la section 4.1.
+
+## Détection automatique : `tests/03_tests_detection.sql`
+
+Indépendant de `tests/01` et `tests/02`. Prérequis : `sql/08` déployé. Mettre ton stage dans `SET STAGE_TEST`, lancer en Run All, puis lire la section 5 : `RESULTAT = OK` sur les 13 lignes de 5.1. Seuls le sous-dossier `tests_detection/` du stage, les tables `TEST_DET_*` et les règles `TEST DETECTION ...` sont touchés ; règles et procédures de test sont supprimées en fin de script.
+
+| Passage | Situation | Statut attendu |
+| --- | --- | --- |
+| T01 | Simulation : 2 nouveaux fichiers ; un fichier sans règle, un fichier dans `archives/` et un dans `_conversion_chgt/` ignorés | `SIMULATION_OK`, rien de déplacé |
+| T02 | Vrai passage : les 2 fichiers chargés et archivés | `SUCCES` |
+| T03 | Rien de nouveau | `AUCUN_FICHIER` |
+| T04 | Fichier en erreur (colonne manquante) : reste à la racine | `ECHEC` |
+| T05 | Dernier état `ERREUR` : retraité | `ECHEC` |
+| T06 | Même passage en mode Airflow (`P_ERREUR_SI_KO = TRUE`) | exception `-20001` |
+| T07 | Fichier valide de la même table : `ANNULE`, reste à la racine | `ECHEC` |
+| T08 | Fichier en erreur retiré : le fichier annulé est chargé et archivé | `SUCCES` |
+| T09 | Plus rien à charger | `AUCUN_FICHIER` |
+| T10 | Même nom redéposé en `APPEND` : rechargé (pas de `DEJA_CHARGE`) | `SUCCES` |
+| T11 | Déjà chargé, déplacement à reprendre : archivé sans être rechargé | `SUCCES` |
+| T12 | Même situation avec `P_FORCER = TRUE` : rechargé puis archivé | `SUCCES` |
+| T13 | `P_STAGE` mal formé | exception `-20003` |
+

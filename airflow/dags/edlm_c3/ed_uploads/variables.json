@@ -1,0 +1,24 @@
+{
+  "var_dag_edlm_ed_uploads_chargement_fichiers": {
+    "stream": "edlm",
+    "schedule": "*/15 * * * *",
+    "schema": "ED_UPLOADS",
+    "stage": {
+      "c3": "BD_LEGACY_SDD_C3.ED_UPLOADS.TODO_NOM_DU_STAGE"
+    },
+    "dry_run": {
+      "dag": false,
+      "tasks": {
+        "Chargement_nouveaux_fichiers": false
+      }
+    },
+    "default_args": {
+      "retries": 0,
+      "retry_delay": 300,
+      "email_on_failure": false,
+      "email_on_retry": false,
+      "execution_timeout": 1800
+    },
+    "alertes_emails": []
+  }
+}

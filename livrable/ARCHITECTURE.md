@@ -1,12 +1,15 @@
 # Architecture : chargement de fichiers dans ED_UPLOADS
 
-Tous les objets sont dans `BD_LEGACY_SDD_C3.ED_UPLOADS`. Airflow appelle une seule procédure, `SP_CHARGER_FICHIERS`, avec la liste des fichiers déposés sur un stage.
+Tous les objets sont dans `BD_LEGACY_SDD_C3.ED_UPLOADS`. Le DAG Airflow appelle une seule procédure, `SP_CHARGER_NOUVEAUX_FICHIERS` : elle liste la racine du stage, garde les fichiers à charger d'après les règles et les logs, appelle `SP_CHARGER_FICHIERS` avec leur liste, puis déplace les fichiers chargés dans `archives/AAAAMMJJ/<id_execution>/` (les fichiers en erreur restent à la racine). `SP_CHARGER_FICHIERS` peut aussi être appelée directement avec une liste de fichiers.
 
 ## Flux
 
 ```mermaid
 flowchart TD
-    A[Airflow] -->|"CALL SP_CHARGER_FICHIERS(liste de fichiers)"| P[SP_CHARGER_FICHIERS]
+    D[DAG Airflow, 15 min] -->|"CALL SP_CHARGER_NOUVEAUX_FICHIERS(stage)"| NF[SP_CHARGER_NOUVEAUX_FICHIERS<br/>LIST du stage + logs]
+    NF -->|"liste des fichiers à charger"| P[SP_CHARGER_FICHIERS]
+    NF -->|"après chargement : COPY FILES + REMOVE"| AR[(Stage archives/AAAAMMJJ/id_execution/)]
+    A[Appel direct] -->|"CALL SP_CHARGER_FICHIERS(liste de fichiers)"| P
     META[(META_CHARGEMENT_FICHIER<br/>règles)] -->|règle de chaque fichier| P
     S[(Stage<br/>fichiers CSV / XLSX)] --> PREP
 

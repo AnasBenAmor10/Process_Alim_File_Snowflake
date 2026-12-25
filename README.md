@@ -38,6 +38,8 @@ Le tableau complet des contrôles et des codes d'anomalie est dans [`docs/MECANI
 | [`sql/00_reprise_depuis_bspoc.sql`](sql/00_reprise_depuis_bspoc.sql) | Reprise des règles et de l'historique depuis l'ancien emplacement `BSPOC` (V2 ou V3), sans rien y supprimer, à lancer avant `sql/01` |
 | [`sql/06_migration_v1.sql`](sql/06_migration_v1.sql) | Reprise des règles et de l'historique de la version 1 |
 | [`sql/07_regles_fichiers_edlm.sql`](sql/07_regles_fichiers_edlm.sql) | Règles des fichiers sources EDLM (55 tables ED_UPLOADS, rapprochement du 24/12/2026) ; points à valider dans [`docs/REGLES_EDLM_A_VALIDER.md`](docs/REGLES_EDLM_A_VALIDER.md) |
+| [`sql/08_procedure_sp_charger_nouveaux_fichiers.sql`](sql/08_procedure_sp_charger_nouveaux_fichiers.sql) | `SP_CHARGER_NOUVEAUX_FICHIERS` : appelée par le DAG Airflow ; détecte les fichiers déposés à la racine du stage, appelle `SP_CHARGER_FICHIERS`, archive les fichiers chargés dans `archives/AAAAMMJJ/<id_execution>/`, laisse les fichiers en erreur à la racine (repris au passage suivant) |
+| [`airflow/`](airflow) | DAG EDLM C3 à un seul `CALL` (toutes les 15 minutes) et sa variable ; guide dans [`airflow/README.md`](airflow/README.md) |
 | [`tests/`](tests) | Jeu de test prêt à lancer : 26 fichiers d'exemple (25 cas), le script attendu / obtenu, et [`tests/CAS_DE_TEST.md`](tests/CAS_DE_TEST.md) (résultat attendu de chaque cas, comment lancer) |
 | [`CHANGELOG.md`](CHANGELOG.md) | Changements par rapport à la version 1 |
 
@@ -55,6 +57,19 @@ CALL ED_UPLOADS.SP_CHARGER_FICHIERS(
 
 Même nom et mêmes quatre premiers paramètres qu'en version 1 : l'appel Airflow existant reste valable.
 
+## Chargement automatique (Airflow)
+
+Le DAG `DAG_SNO_LEGACY_EDLM_ED_UPLOADS_CHARGEMENT_FICHIERS_BIE_15min_c3` ne fait qu'un appel, toutes les 15 minutes :
+
+```sql
+CALL ED_UPLOADS.SP_CHARGER_NOUVEAUX_FICHIERS('BD_LEGACY_SDD_C3.ED_UPLOADS.<STAGE>', FALSE, TRUE, FALSE);
+--                                            P_STAGE                              P_DRY_RUN, P_ERREUR_SI_KO, P_FORCER
+```
+
+- Les fichiers arrivent à la **racine** du stage ; un fichier chargé avec succès part dans `archives/AAAAMMJJ/<id_execution>/` ; un fichier en erreur **reste** à la racine et il est retraité au passage suivant.
+- Un fichier déjà chargé n'est pas rechargé, sauf s'il a été redéposé depuis (même nom, nouvelle version) ou si `P_FORCER = TRUE` (charge tous les fichiers présents, même déjà chargés).
+- Détail : [`docs/MECANISME.md`](docs/MECANISME.md#12-détection-automatique--sp_charger_nouveaux_fichiers-appelée-par-le-dag-airflow) ; DAG : [`airflow/README.md`](airflow/README.md).
+
 ## Déclarer un fichier
 
 Une ligne dans `META_CHARGEMENT_FICHIER` ; trois valeurs suffisent pour le cas courant (CSV `;`, en-tête en ligne 1, table remplacée) :
@@ -71,6 +86,7 @@ Au besoin : `SEPARATEUR`, `LIGNE_ENTETE` (`0` = pas d'en-tête), `MODE_CHARGEMEN
 1. Exécuter dans l'ordre `sql/01` à `sql/04`, ou en une fois `livrable/ED_UPLOADS_SCRIPT_COMPLET.sql` (même contenu ; les tables existantes et leurs logs ne sont pas écrasés) (le rôle doit pouvoir créer une procédure Python avec le package `openpyxl`). Aucun stage n'est créé : les règles pointent vers tes stages existants. Pour les XLSX, le rôle doit pouvoir écrire sur le stage source (voir la documentation).
 2. Version 1 déjà en place : exécuter `sql/06_migration_v1.sql`, puis relire les règles reprises. Version précédente déjà en place dans `BSPOC` : exécuter `sql/00_reprise_depuis_bspoc.sql` **avant** l'étape 1, puis faire appeler `ED_UPLOADS.SP_CHARGER_FICHIERS` par Airflow.
 3. Lancer le jeu de test : renseigner ton stage existant dans `SET STAGE_TEST` en haut de `tests/01_deposer_fichiers.sql` et de `tests/02_executer_tests.sql`, puis les exécuter dans cet ordre ; la colonne `RESULTAT` doit valoir `OK` sur tous les cas. Les tests n'utilisent que le sous-dossier `tests_chargement/` du stage.
-4. Déclarer les règles réelles (voir `sql/05`), faire une simulation (`P_DRY_RUN = TRUE`), puis un vrai chargement.
+4. Déclarer les règles réelles (voir `sql/05` et `sql/07`), faire une simulation (`P_DRY_RUN = TRUE`), puis un vrai chargement.
+5. Détection et archivage : `sql/08` (déjà dans le script complet), puis `tests/03_tests_detection.sql` (même `SET STAGE_TEST`) : `RESULTAT = OK` sur les 13 passages. Ensuite, déployer le DAG (voir `airflow/README.md`).
 
 Le SQL a été relu et analysé syntaxiquement, mais pas encore exécuté sur Snowflake : voir « Points à valider en test » dans la documentation.

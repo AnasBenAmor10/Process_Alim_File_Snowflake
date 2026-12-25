@@ -307,7 +307,74 @@ En fin de script, un appel commenté vérifie le comportement Airflow : avec `P_
 
 Après déploiement, l'appel Airflow devient `ED_UPLOADS.SP_CHARGER_FICHIERS` (base courante `BD_LEGACY_SDD_C3`).
 
-## 12. Limites connues
+## 12. Détection automatique : `SP_CHARGER_NOUVEAUX_FICHIERS` (appelée par le DAG Airflow)
+
+Le DAG ne fait qu'un `CALL` (aucun SQL dans le DAG) ; la détection, le chargement et l'archivage sont dans Snowflake (`sql/08_procedure_sp_charger_nouveaux_fichiers.sql`). `SP_CHARGER_FICHIERS` n'est pas modifiée.
+
+```sql
+CALL ED_UPLOADS.SP_CHARGER_NOUVEAUX_FICHIERS(
+    'BD_LEGACY_SDD_C3.ED_UPLOADS.<STAGE>',  -- P_STAGE : stage (sans @), ou stage/dossier
+    FALSE,   -- P_DRY_RUN      : TRUE = simulation, rien n'est écrit ni déplacé
+    TRUE,    -- P_ERREUR_SI_KO : exception si un fichier reste en erreur (la tâche Airflow échoue)
+    FALSE);  -- P_FORCER       : TRUE = charge tous les fichiers présents, même déjà chargés
+```
+
+### 12.1 Organisation du stage
+
+| Emplacement | Contenu |
+| --- | --- |
+| `@STAGE/` (racine) | Fichiers déposés par la source. Un fichier en erreur y **reste**, il est repris au passage suivant |
+| `@STAGE/archives/AAAAMMJJ/<id_execution>/` | Fichiers chargés avec succès (le sous-dossier daté évite d'écraser un fichier du même nom chargé un autre jour) |
+| `@STAGE/_conversion_chgt/` | CSV temporaires des XLSX (existant, ignoré) |
+
+Les autres sous-dossiers sont lus aussi : c'est la règle (`PATTERN_FICHIER`) qui décide. Avec `P_STAGE = 'BD.SCHEMA.STAGE/dossier'`, seul `dossier/` est lu et les archives vont dans `dossier/archives/`. Les `PATTERN_FICHIER` restent relatifs à la racine du stage : un fichier `@STAGE/clients_20261225.csv` est reconnu par `clients_[0-9]{8}[.]csv` (dans `sql/07`, `SET DOSSIER_EDLM = ''`).
+
+### 12.2 Décision pour chaque fichier
+
+Seuls les fichiers qui correspondent à au moins une règle active du stage sont traités ; les autres ne sont pas touchés (ils sont comptés dans `nb_fichiers_sans_regle`, avec les 20 premiers noms dans `fichiers_sans_regle`). Puis, d'après `LOG_CHARGEMENT_FICHIER` (appels réels, hors simulation) :
+
+| Situation du fichier | Décision |
+| --- | --- |
+| Jamais chargé avec succès | chargé |
+| Dernier état `ERREUR`, `NON_RECONNU`, `AMBIGU` ou `ANNULE` | chargé de nouveau |
+| Déjà chargé, mais redéposé depuis (date de dépôt donnée par `LIST` après le début du dernier chargement réussi) | chargé : nouvelle version du fichier, même nom (mode `APPEND` compris) |
+| Déjà chargé et pas redéposé : seul le déplacement avait échoué | **pas rechargé**, seulement archivé |
+
+Les fichiers à charger partent en un seul appel à `SP_CHARGER_FICHIERS` (avec `P_FORCER = TRUE`, puisque la détection a déjà écarté les fichiers déjà chargés). Toutes les règles de `SP_CHARGER_FICHIERS` s'appliquent : tout ou rien par table, table finale inchangée en cas d'erreur.
+
+### 12.3 Forçage (`P_FORCER = TRUE`)
+
+Tous les fichiers présents qui ont une règle sont chargés, sans regarder les logs : la ligne 4 du tableau 12.2 ne s'applique plus, un fichier déjà chargé est rechargé (puis archivé). Dans le DAG : lancement manuel avec `{"forcer": true}`. Le reste ne change pas, en particulier le tout ou rien par table : un fichier valide dont la table a un autre fichier en erreur reste `ANNULE` à la racine, et il est chargé dès que le fichier en erreur est corrigé ou retiré.
+
+### 12.4 Archivage
+
+Après le chargement seulement, chaque fichier `CHARGE` ou `CHARGE_AVEC_AVERTISSEMENT` est copié dans `archives/AAAAMMJJ/<id_execution>/` (`COPY FILES`), puis supprimé de la racine (`REMOVE`). Le chemin d'archive est noté dans `LOG_CHARGEMENT_FICHIER.CHEMIN_RANGEMENT` ; en cas d'échec, la colonne commence par `ECHEC DEPLACEMENT` et donne la raison. La table finale est déjà chargée : au passage suivant, le fichier est seulement archivé (ligne 4 du tableau 12.2). `REMOVE` supprime tout ce qui commence par le chemin donné : si un autre fichier du stage commence pareil (`clients.csv` et `clients.csv.old`), la suppression passe par une expression exacte (`FN_CHGT_REGEX_EXACTE`) ; dans tous les cas, la procédure vérifie qu'un seul fichier a été supprimé. Rien n'est déplacé en simulation.
+
+### 12.5 Statut et exceptions
+
+`statut` du JSON : `AUCUN_FICHIER` (rien à faire, pas une erreur), `SUCCES`, `SUCCES_AVEC_AVERTISSEMENTS` (avertissements de chargement ou déplacement en échec), `PARTIEL`, `ECHEC`, `SIMULATION_OK`, `SIMULATION_KO`. Il est calculé sur l'état final de chaque fichier. Avec `P_ERREUR_SI_KO = TRUE`, hors simulation : exception `-20001` si un fichier reste en erreur (`PARTIEL`, `ECHEC`), sinon `-20004` si un déplacement a échoué. `-20003` : `P_STAGE` mal formé ; `-20005` : stage introuvable.
+
+```json
+{
+  "statut": "PARTIEL", "simulation": false, "forcer": false, "stage": "BD_LEGACY_SDD_C3.ED_UPLOADS.STG", "dossier": "",
+  "id_execution": "…",
+  "nb_fichiers_stage": 4, "nb_fichiers_sans_regle": 1, "fichiers_sans_regle": ["lisez_moi.txt"],
+  "nb_fichiers_a_charger": 3, "nb_fichiers_charges": 2, "nb_fichiers_en_erreur": 1, "nb_fichiers_annules": 0,
+  "nb_fichiers_a_archiver_seulement": 0, "nb_fichiers_archives": 2, "nb_deplacements_ko": 0,
+  "nb_avertissements": 0, "nb_lignes_chargees": 120,
+  "chargement": { "…JSON de SP_CHARGER_FICHIERS…" }
+}
+```
+
+### 12.6 Droits et limites
+
+- Droits en plus de la section 8 : `READ` et `WRITE` sur le stage (interne), ou `USAGE` sur un stage externe autorisé en écriture, pour `LIST`, `COPY FILES` et `REMOVE` ; `SHOW STAGES` sur le schéma du stage.
+- Un fichier est jugé « redéposé » d'après la date de dernière modification que donne `LIST` (à la seconde). Ne pas redéposer un fichier pendant un passage : la version déposée entre la lecture et le `REMOVE` serait archivée sans être chargée.
+- Un fichier sans règle n'est jamais chargé ni déplacé, et ne fait pas échouer le DAG. Un fichier qui correspond à deux règles (`AMBIGU`) est en erreur à chaque passage tant que les règles ne sont pas corrigées.
+- Les règles `TEST ...` des kits de test laissées actives sur le même stage feraient charger les fichiers de test par le DAG. `tests/03` supprime les siennes ; après `tests/02`, lancer `DELETE FROM ED_UPLOADS.META_CHARGEMENT_FICHIER WHERE COMMENTAIRE LIKE 'TEST %';` ou tester sur un autre stage.
+- Choix non retenus pour les fichiers en erreur (non codés) : les déplacer dans un dossier `erreur/` (il faudrait les y reprendre à la main), ou ne les reprendre que s'ils sont redéposés (moins de lignes dans les logs, mais une correction de règle ne suffit plus à les recharger).
+
+## 13. Limites connues
 
 - Un fichier sans en-tête dont les lignes de données se terminent par un séparateur est vu comme ayant une colonne de plus sur certaines lignes : `LIGNES_MAL_FORMEES`.
 - `NB_LIGNES_TABLE_FINALE` d'un fichier est le nombre de ses lignes en table temporaire ; le contrôle exact des lignes écrites se fait sur la table entière (somme des fichiers).
@@ -318,7 +385,7 @@ Après déploiement, l'appel Airflow devient `ED_UPLOADS.SP_CHARGER_FICHIERS` (b
 - Si une règle réelle a un pattern très large sur le stage de test (par exemple `.*[.]csv`), les fichiers de `tests_chargement/` correspondent aussi à cette règle et ressortent `AMBIGU` : utiliser des patterns précis, ou un stage sans règle trop large.
 - Si Airflow liste le stage pendant un appel, il peut voir les CSV de `_conversion_chgt/` : la procédure les ignore, mais il vaut mieux les exclure côté Airflow.
 
-## 13. Points à valider en test
+## 14. Points à valider en test
 
 Le SQL a été relu et analysé syntaxiquement (analyseur sqlglot, dialecte Snowflake, y compris les requêtes dynamiques reconstruites), et la conversion XLSX a été testée en Python hors Snowflake. Il n'a pas encore été exécuté sur Snowflake. Points à surveiller au premier passage du kit de test :
 
@@ -332,6 +399,7 @@ Le SQL a été relu et analysé syntaxiquement (analyseur sqlglot, dialecte Snow
 - `MODE()`, `LISTAGG ... OVER` ;
 - `REMOVE` dans une procédure, sur le sous-dossier `_conversion_chgt/` du stage source ;
 - `EXECUTE IMMEDIATE $variable` et appel de procédure anonyme avec argument dans `tests/01`.
+- `SP_CHARGER_NOUVEAUX_FICHIERS` (`tests/03`) : lecture de `SHOW STAGES` et de `LIST` par `RESULT_SCAN(LAST_QUERY_ID())`, format de `last_modified` (`Wed, 25 Dec 2026 10:00:00 GMT`), `CALL` avec une variable `ARRAY`, `COPY FILES` d'un dossier à l'autre du même stage, `REMOVE '@stage/chemin'` et `REMOVE ... PATTERN`, booléens passés en texte (`'true'`) par le DAG.
 - fichiers avec BOM UTF-8 et en-tête contenant un séparateur entre guillemets.
 - lecture de `OPTIONS` (`OBJECT_AGG` sur `FLATTEN`, clés mises en minuscules) et liste des problèmes de règle (`CONFIG_INVALIDE`, test 20) ;
 - insertion des `ID_REGLE` repris dans la colonne `AUTOINCREMENT` par `sql/00_reprise_depuis_bspoc.sql`, et `CLONE` de `LOG_CHARGEMENT_FICHIER` ;

@@ -2,6 +2,13 @@
 
 ## Version 3 (branche feature/simplification-table-parametres)
 
+**Détection automatique et DAG (25/12/2026)**
+- `sql/08_procedure_sp_charger_nouveaux_fichiers.sql` : `SP_CHARGER_NOUVEAUX_FICHIERS(P_STAGE, P_DRY_RUN, P_ERREUR_SI_KO, P_FORCER)`, appelée par le DAG. Elle liste la racine du stage (sans `archives/` ni `_conversion_chgt/`), garde les fichiers qui ont une règle, charge ceux qui n'ont jamais été chargés, dont le dernier état est en erreur ou qui ont été redéposés, puis archive les fichiers chargés dans `archives/AAAAMMJJ/<id_execution>/` (`COPY FILES` puis `REMOVE`). Un fichier en erreur reste à la racine et il est repris au passage suivant. `P_FORCER = TRUE` charge tous les fichiers présents, même déjà chargés. `SP_CHARGER_FICHIERS` n'est pas modifiée.
+- `LOG_CHARGEMENT_FICHIER` : nouvelle colonne `CHEMIN_RANGEMENT` (chemin d'archive, ou `ECHEC DEPLACEMENT ...`) ; fonction `FN_CHGT_REGEX_EXACTE`.
+- `airflow/dags/edlm_c3/ed_uploads/` : DAG `DAG_SNO_LEGACY_EDLM_ED_UPLOADS_CHARGEMENT_FICHIERS_BIE_15min` (une tâche, un `CALL`, toutes les 15 minutes, paramètres `simulation` et `forcer` au lancement manuel) et sa variable.
+- `tests/03_tests_detection.sql` : 13 passages (nouveau fichier, déjà chargé, redéposé, en erreur puis repris, annulé, archivage seul, forçage, `archives/` et `_conversion_chgt/` ignorés, mode Airflow, paramètre invalide).
+- `livrable/ED_UPLOADS_SCRIPT_COMPLET.sql` regénéré avec `sql/08`.
+
 **Schéma ED_UPLOADS**
 - Tout le mécanisme passe de `BD_LEGACY_SDD_C3.BSPOC` à `BD_LEGACY_SDD_C3.ED_UPLOADS` : table de règles, logs, vue, fonctions, procédures, tables temporaires de session. Une `TABLE_CIBLE` sans schéma va désormais dans `ED_UPLOADS`.
 - La base n'est écrite que dans les `USE DATABASE` / `USE SCHEMA` en tête de chaque script ; les `CREATE` portent le nom seul ; le code des procédures préfixe par le schéma seul (`ED_UPLOADS.xxx`). La session qui appelle (Airflow) doit donc avoir `BD_LEGACY_SDD_C3` comme base courante ; une `TABLE_CIBLE` sans base est complétée avec la base courante.
