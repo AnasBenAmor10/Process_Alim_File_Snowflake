@@ -100,16 +100,6 @@ CALL ED_UPLOADS.SP_CHARGER_FICHIERS(
 - **Depuis Airflow :** la liste peut arriver en JSON, par exemple `PARSE_JSON('["@stage/f1.csv", "@stage/f2.xlsx"]')::ARRAY`.
 - **Retour :** un JSON avec `id_execution`, `statut`, `nb_fichiers_charges`, `nb_fichiers_en_erreur`, `nb_lignes_chargees`...
 
-### Automatiquement (Airflow)
-
-Le DAG `DAG_SNO_LEGACY_EDLM_ED_UPLOADS_CHARGEMENT_FICHIERS_BIE_15min_c3` appelle toutes les 15 minutes :
-
-```sql
-CALL ED_UPLOADS.SP_CHARGER_NOUVEAUX_FICHIERS('BD_LEGACY_SDD_C3.ED_UPLOADS.<STAGE>', FALSE, TRUE, FALSE);
-```
-
-Déposer les fichiers à la racine du stage. Chargé avec succès = déplacé dans `archives/AAAAMMJJ/<id_execution>/` ; en erreur = reste à la racine, retraité au passage suivant (corriger la règle ou redéposer le fichier corrigé). Pour forcer le chargement de tous les fichiers présents, même déjà chargés : `P_FORCER = TRUE` (dans le DAG : lancement manuel avec `{"forcer": true}`). Le chemin d'archive de chaque fichier est dans `LOG_CHARGEMENT_FICHIER.CHEMIN_RANGEMENT`.
-
 ## 6. Lire les logs
 
 ```sql

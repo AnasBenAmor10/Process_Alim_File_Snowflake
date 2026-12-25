@@ -9,7 +9,8 @@
     "dry_run": {
       "dag": false,
       "tasks": {
-        "Chargement_nouveaux_fichiers": false
+        "Detection_nouveaux_fichiers": false,
+        "Chargement_fichiers": false
       }
     },
     "default_args": {
