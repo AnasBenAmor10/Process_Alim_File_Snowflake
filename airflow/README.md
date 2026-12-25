@@ -5,7 +5,7 @@ Tout ce qui sert à Airflow est dans ce dossier. Les scripts du mécanisme (`sql
 | Fichier | Rôle |
 | --- | --- |
 | [`sql/ED_UPLOADS_AIRFLOW.sql`](sql/ED_UPLOADS_AIRFLOW.sql) | Les deux procédures appelées par le DAG : `SP_DETECTER_NOUVEAUX_FICHIERS` (le contrôle) et `SP_LANCER_CHARGEMENT` (le lancement et l'archivage) ; colonne `CHEMIN_RANGEMENT` ajoutée à `LOG_CHARGEMENT_FICHIER` |
-| [`dags/edlm_c3/ed_uploads/`](dags/edlm_c3/ed_uploads/) | Le DAG `DAG_SNO_LEGACY_EDLM_ED_UPLOADS_CHARGEMENT_FICHIERS_BIE_15min` et sa variable (`variables.json`) |
+| [`dags/edlm_c3/ed_uploads/`](dags/edlm_c3/ed_uploads/) | Le DAG `DAG_SNO_LEGACY_EDLM_ED_UPLOADS_CHARGEMENT_FICHIERS_BIE_2h` et sa variable (`variables.json`) |
 | [`tests/tests_detection_et_lancement.sql`](tests/tests_detection_et_lancement.sql) | Jeu de test Snowflake des deux procédures (16 passages) |
 | `tests/test_dag_import.py`, `tests/test_dag_execution_simulee.py` | Contrôles du DAG sous Airflow 3.1.x, sans Snowflake |
 
@@ -92,13 +92,13 @@ Lancement manuel (Trigger DAG w/ config) :
 | `simulation` | `false` | `true` : tous les contrôles, aucune table écrite, aucun fichier déplacé |
 | `forcer` | `false` | `true` : le contrôle garde tous les fichiers présents, même déjà chargés |
 
-Un run planifié prend toujours les valeurs par défaut. Conventions EDLM C3 reprises : boucle sur `ENVS`, `DagConfig` + `common_dag`, planification lue dans la variable, `max_active_runs=1`, aucune attente entre DAGs, pas d'asset de fin (un événement toutes les 15 minutes, même sans fichier, lancerait les DAGs aval pour rien).
+Un run planifié prend toujours les valeurs par défaut. Conventions EDLM C3 reprises : boucle sur `ENVS`, `DagConfig` + `common_dag`, planification lue dans la variable, `max_active_runs=1`, aucune attente entre DAGs, pas d'asset de fin (un événement toutes les 2 heures, même sans fichier, lancerait les DAGs aval pour rien).
 
 ### Variable `var_dag_edlm_ed_uploads_chargement_fichiers`
 
 | Clé | Valeur livrée | Rôle |
 | --- | --- | --- |
-| `schedule` | `*/15 * * * *` | Toutes les 15 minutes, heure de Paris (à confirmer) |
+| `schedule` | `0 */2 * * *` | Toutes les 2 heures, aux heures paires (0h, 2h, 4h...), heure de Paris |
 | `schema` | `ED_UPLOADS` | Schéma des procédures ; la base vient de `edlm_config.db.c3` (`bd_legacy_sdd_c3`), base courante de la session |
 | `stage` | `{"c3": "BD_LEGACY_SDD_C3.ED_UPLOADS.TODO_NOM_DU_STAGE"}` | **À renseigner** : le même stage que les `NOM_STAGE` des règles |
 | `dry_run.tasks` | `false` | `true` sur une tâche : Airflow n'appelle pas Snowflake pour elle |

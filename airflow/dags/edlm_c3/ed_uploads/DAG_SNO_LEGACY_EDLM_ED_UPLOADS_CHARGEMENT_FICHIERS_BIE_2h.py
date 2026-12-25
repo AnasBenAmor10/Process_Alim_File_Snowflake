@@ -1,4 +1,4 @@
-"""ED_UPLOADS - Chargement des fichiers déposés sur le stage, toutes les 15 minutes (C3).
+"""ED_UPLOADS - Chargement des fichiers déposés sur le stage, toutes les 2 heures (C3).
 
 Le contrôle et le lancement sont deux procédures Snowflake séparées (airflow/sql/ED_UPLOADS_AIRFLOW.sql du dépôt
 Process_Alim_File_Snowflake). Aucun SQL dans le DAG : chaque tâche Snowflake est un CALL de procédure.
@@ -26,7 +26,7 @@ Lancement manuel (Trigger DAG w/ config) :
   - forcer     : true = la détection garde tous les fichiers présents qui ont une règle, même déjà chargés.
 Un run planifié prend les valeurs par défaut (vide, false, false).
 
-Planification : clé "schedule" de la variable (*/15 * * * *), heure de Paris, sans rattrapage.
+Planification : clé "schedule" de la variable (0 */2 * * *, à chaque heure paire), heure de Paris, sans rattrapage.
 max_active_runs=1 : deux passages ne traitent jamais les mêmes fichiers en même temps.
 Attentes : aucune (ni entre DAGs, ni sur une source). Asset de fin : aucun (trigger_upstream_evt=False).
 """
@@ -53,7 +53,7 @@ for env in ENVS:
     cfg = DagConfig("var_dag_edlm_ed_uploads_chargement_fichiers", env=env)
     snowflake_params = cfg.snowflake_params()  # base de l'env (BD_LEGACY_SDD_C3), schéma de la variable (ED_UPLOADS)
     with common_dag(
-        dag_id=f"DAG_SNO_LEGACY_EDLM_ED_UPLOADS_CHARGEMENT_FICHIERS_BIE_15min_{env.lower()}",
+        dag_id=f"DAG_SNO_LEGACY_EDLM_ED_UPLOADS_CHARGEMENT_FICHIERS_BIE_2h_{env.lower()}",
         start_date=pendulum.datetime(2026, 12, 24, tz="Europe/Paris"),
         # schedule : clé "schedule" de var_dag_edlm_ed_uploads_chargement_fichiers (variables.json), lue par common_dag
         catchup=False,

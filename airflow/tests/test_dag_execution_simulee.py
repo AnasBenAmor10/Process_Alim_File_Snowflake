@@ -27,7 +27,7 @@ bag = DagBag(f"{DAGS}/edlm_c3", include_examples=False)
 assert not bag.import_errors, bag.import_errors
 from airflow.models.dagbag import sync_bag_to_db
 sync_bag_to_db(bag, "dags-folder", None)
-dag = bag.dags["DAG_SNO_LEGACY_EDLM_ED_UPLOADS_CHARGEMENT_FICHIERS_BIE_15min_c3"]
+dag = bag.dags["DAG_SNO_LEGACY_EDLM_ED_UPLOADS_CHARGEMENT_FICHIERS_BIE_2h_c3"]
 import pendulum
 def run(nom, conf):
     APPELS.clear()

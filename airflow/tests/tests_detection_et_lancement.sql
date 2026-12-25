@@ -105,7 +105,7 @@ CALL ED_UPLOADS.TEST_DET_DEPOSER($STAGE_TEST_N, 'tests_detection/archives/202001
 CALL ED_UPLOADS.TEST_DET_DEPOSER($STAGE_TEST_N, 'tests_detection/_conversion_chgt/ancien/det_ow_98.csv', 'ID;NOM\n9;Conversion\n');
 
 -- ---------------------------------------------------------------------
--- 4. Passages successifs (comme Airflow toutes les 15 minutes)
+-- 4. Passages successifs (comme Airflow toutes les 2 heures)
 -- ---------------------------------------------------------------------
 -- T01 : simulation : 2 fichiers à charger, rien n'est écrit ni déplacé
 CALL ED_UPLOADS.TEST_DET_APPELER($P_STAGE_TEST, NULL, TRUE, FALSE, FALSE);

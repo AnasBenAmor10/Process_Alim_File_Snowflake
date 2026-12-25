@@ -14,7 +14,7 @@ from airflow.models.dagbag import DagBag
 bag = DagBag(f"{DAGS}/edlm_c3", include_examples=False)
 assert not bag.import_errors, bag.import_errors
 print(sorted(bag.dags))
-dag = bag.dags["DAG_SNO_LEGACY_EDLM_ED_UPLOADS_CHARGEMENT_FICHIERS_BIE_15min_c3"]
+dag = bag.dags["DAG_SNO_LEGACY_EDLM_ED_UPLOADS_CHARGEMENT_FICHIERS_BIE_2h_c3"]
 print("schedule:", dag.timetable.summary, "| max_active_runs:", dag.max_active_runs, "| tags:", sorted(dag.tags))
 print("params:", {k: dag.params[k] for k in ("simulation", "forcer", "env")})
 t = dag.get_task("Chargement_nouveaux_fichiers")

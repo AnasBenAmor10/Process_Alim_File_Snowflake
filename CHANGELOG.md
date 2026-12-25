@@ -5,7 +5,7 @@
 **Airflow : contrôle et lancement séparés (25/12/2026, dossier `airflow/`)**
 - Scripts du mécanisme (`sql/01` à `sql/07`, `livrable/`) et `SP_CHARGER_FICHIERS` inchangés ; tout ce qui sert à Airflow est dans `airflow/`.
 - `airflow/sql/ED_UPLOADS_AIRFLOW.sql` : `SP_DETECTER_NOUVEAUX_FICHIERS(P_STAGE, P_FORCER)` liste la racine du stage et rend en JSON les fichiers à charger (jamais chargés, en erreur au dernier passage, ou redéposés) ; `SP_LANCER_CHARGEMENT(P_STAGE, P_FICHIERS, P_DRY_RUN, P_ERREUR_SI_KO)` charge ces fichiers, ou des noms donnés à la main, avec `SP_CHARGER_FICHIERS`, puis archive les fichiers chargés dans `archives/AAAAMMJJ/<id_execution>/`. Un fichier en erreur reste à la racine. Colonne `CHEMIN_RANGEMENT` ajoutée à `LOG_CHARGEMENT_FICHIER` par ce script.
-- DAG `DAG_SNO_LEGACY_EDLM_ED_UPLOADS_CHARGEMENT_FICHIERS_BIE_15min` : contrôle puis lancement toutes les 15 minutes ; en lancement manuel avec des noms de fichiers, pas de contrôle. Jeu de test Snowflake de 16 passages et contrôles du DAG sous Airflow 3.1.8.
+- DAG `DAG_SNO_LEGACY_EDLM_ED_UPLOADS_CHARGEMENT_FICHIERS_BIE_2h` : contrôle puis lancement toutes les 2 heures ; en lancement manuel avec des noms de fichiers, pas de contrôle. Jeu de test Snowflake de 16 passages et contrôles du DAG sous Airflow 3.1.8.
 
 **Schéma ED_UPLOADS**
 - Tout le mécanisme passe de `BD_LEGACY_SDD_C3.BSPOC` à `BD_LEGACY_SDD_C3.ED_UPLOADS` : table de règles, logs, vue, fonctions, procédures, tables temporaires de session. Une `TABLE_CIBLE` sans schéma va désormais dans `ED_UPLOADS`.
