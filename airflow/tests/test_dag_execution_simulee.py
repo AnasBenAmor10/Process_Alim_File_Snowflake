@@ -2,7 +2,7 @@
 final du run.
 
 Usage : python test_dag_execution_simulee.py <dossier dags> <edm_config.json> <scénario>
-Scénarios : planifie | rien | manuel | erreur | echec   (un scénario par processus)
+Scénarios : planifie | rien | manuel | archivage_seul | sans_archivage | erreur | echec   (un scénario par processus)
 """
 import json, os, sys
 DAGS, CONF, SCENARIO = sys.argv[1:4]
@@ -17,10 +17,15 @@ from airflow.models.dagbag import DagBag
 from edlm_utils.utils.operators import ExecuteurProcedureSnowflake
 
 STAGE = "BD_LEGACY_SDD_C3.ED_UPLOADS.TODO_NOM_DU_STAGE"
-DETECTION = {"stage": STAGE, "fichiers": ["clients_20261225.csv", "budget/budget_2026_12.xlsx"], "a_archiver": [],
-             "nb_fichiers_a_charger": 2, "nb_fichiers_a_archiver": 0}
-RIEN = {"stage": STAGE, "fichiers": [], "a_archiver": [], "nb_fichiers_a_charger": 0, "nb_fichiers_a_archiver": 0,
-        "nb_fichiers_en_erreur_inchanges": 2}
+DETECTIONS = {
+    "planifie": {"fichiers": ["clients_20261225.csv", "budget_2026_12.xlsx"], "nb_fichiers_a_charger": 2, "nb_fichiers_a_archiver": 0},
+    "rien": {"fichiers": [], "nb_fichiers_a_charger": 0, "nb_fichiers_a_archiver": 0, "nb_fichiers_en_erreur_inchanges": 2},
+    "archivage_seul": {"fichiers": [], "nb_fichiers_a_charger": 0, "nb_fichiers_a_archiver": 1},
+    "sans_archivage": {"fichiers": ["ventes (2).csv"], "nb_fichiers_a_charger": 1, "nb_fichiers_a_archiver": 0},
+    "erreur": {"fichiers": ["clients_20261225.csv", "ventes_ko.csv"], "nb_fichiers_a_charger": 2, "nb_fichiers_a_archiver": 0},
+}
+ARCHIVAGE = {"source": f"@{STAGE}/", "motif": "(.*/)?(budget_2026_12[.]xlsx|clients_20261225[.]csv)",
+             "cible": f"@{STAGE}/archives/20261228/0f1e2d3c/", "nb_fichiers": 2}
 APPELS = []
 
 def faux_execute(self, context):
@@ -29,11 +34,14 @@ def faux_execute(self, context):
     if self.task_id == "Detection_nouveaux_fichiers":
         if SCENARIO == "echec":
             raise RuntimeError("detection KO (simulee)")
-        return json.dumps(RIEN if SCENARIO == "rien" else DETECTION)
+        return json.dumps(DETECTIONS[SCENARIO])
     if self.task_id == "Chargement_fichiers":
         if SCENARIO == "erreur":
-            raise RuntimeError("-20001 fichier en erreur (simule, apres archivage des fichiers charges)")
-        return json.dumps({"statut": "SUCCES", "nb_fichiers_charges": 2, "nb_archives_ok": 2, "nb_archivages_ko": 0})
+            raise RuntimeError("-20001 fichier en erreur (simule)")
+        statut = "AUCUN_FICHIER" if SCENARIO == "archivage_seul" else "SUCCES"
+        return json.dumps({"statut": statut, "archivage": None if SCENARIO == "sans_archivage" else ARCHIVAGE})
+    if self.task_id == "Archivage_fichiers":
+        return json.dumps({"statut": "SUCCESS", "mode": binds[4], "cible": binds[3], "nb_selectionnes": 2})
     return None
 ExecuteurProcedureSnowflake.execute = faux_execute
 
@@ -43,9 +51,8 @@ from airflow.models.dagbag import sync_bag_to_db
 sync_bag_to_db(bag, "dags-folder", None)
 dag = bag.dags["DAG_SNO_LEGACY_EDLM_DRC_CHARGEMENT_FICHIERS_BIE_quotidien_c3"]
 import pendulum
-CONFS = {"planifie": {}, "rien": {}, "manuel": {"fichiers": " clients_20261225.csv, budget/budget_2026_12.xlsx "},
-         "erreur": {}, "echec": {}}
-dr = dag.test(run_conf=CONFS[SCENARIO], logical_date=pendulum.now("UTC"))
+conf = {"fichiers": " clients_20261225.csv, budget_2026_12.xlsx "} if SCENARIO == "manuel" else {}
+dr = dag.test(run_conf=conf, logical_date=pendulum.now("UTC"))
 print(f"\n=== {SCENARIO} : run {dr.state}")
 for ti in sorted(dr.get_task_instances(), key=lambda t: t.task_id):
     print(f"   {ti.task_id:30} {ti.state}")

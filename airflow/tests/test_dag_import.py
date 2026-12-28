@@ -27,14 +27,16 @@ import jinja2
 class J(dict):
     __getattr__ = dict.__getitem__
 class TI:
-    xcom_pull = staticmethod(lambda task_ids=None: '{"fichiers": ["clients_20261225.csv"]}')
+    xcom_pull = staticmethod(lambda task_ids=None: {"source": "@STG/", "motif": "(.*/)?(a[.]csv)", "cible": "@STG/archives/20261228/x/"}
+                             if task_ids == "Fichiers_a_archiver" else '{"fichiers": ["clients_20261225.csv"]}')
 ctx = {"params": {"simulation": False, "forcer": False, "fichiers": ""}, "var": {"json": J(vals)}, "ti": TI()}
 env_j = jinja2.Environment()
 r = lambda x: env_j.from_string(x).render(**ctx) if isinstance(x, str) else x
-for tid in ("Detection_nouveaux_fichiers", "Chargement_fichiers"):
+for tid in ("Detection_nouveaux_fichiers", "Chargement_fichiers", "Archivage_fichiers"):
     t = dag.get_task(tid)
     t2 = t.__class__.__new__(t.__class__); t2.__dict__.update(t.__dict__)
     t2.procedure_params = [r(x) for x in t.procedure_params]
+    t2.snowflake_procedure_name = r(t.snowflake_procedure_name)
     t2.database, t2.schema = r(t.database), r(t.schema)
     stmt, binds = t2._build_call_statement()
     print(tid, "->", stmt, binds)

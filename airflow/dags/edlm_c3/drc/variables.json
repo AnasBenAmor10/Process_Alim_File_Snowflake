@@ -13,7 +13,8 @@
       "dag": false,
       "tasks": {
         "Detection_nouveaux_fichiers": false,
-        "Chargement_fichiers": false
+        "Chargement_fichiers": false,
+        "Archivage_fichiers": false
       }
     },
     "default_args": {
