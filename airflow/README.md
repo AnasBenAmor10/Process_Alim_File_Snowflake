@@ -13,7 +13,7 @@ Tout ce qui sert à Airflow est dans ce dossier. Les scripts du mécanisme (`sql
 
 ```
 Start >> Choix_mode >> [Detection_nouveaux_fichiers >> Fichiers_a_traiter, Lancement_direct]
-      >> Chargement_fichiers >> Fichiers_a_archiver >> Archivage_fichiers
+      >> Chargement_fichiers >> Fichiers_a_archiver >> Archivage_fichiers >> Verification_archivage
 ```
 
 | Tâche | Ce qu'elle fait |
@@ -24,6 +24,7 @@ Start >> Choix_mode >> [Detection_nouveaux_fichiers >> Fichiers_a_traiter, Lance
 | `Chargement_fichiers` | `CALL SP_LANCER_CHARGEMENT(stage, <JSON du contrôle ou noms>, simulation, TRUE)` ; échoue (`-20001`, alerte) s'il reste un fichier en erreur |
 | `Fichiers_a_archiver` | Aucun fichier à archiver : `Archivage_fichiers` est sauté (jamais d'appel avec un motif vide, qui viserait tout le stage) |
 | `Archivage_fichiers` | `CALL SP_ARCHIVE_LOT(source, motif, NULL, cible, 'DEPLACE')`, un seul appel, paramètres rendus par le chargement |
+| `Verification_archivage` | Échoue (alerte) si `SP_ARCHIVE_LOT` ne rend pas `SUCCESS` (`PARTIAL`, `AUCUN_FICHIER`, `REFUSE`, `ERREUR`) ; le message reprend le statut et l'erreur rendus |
 
 - Chaque jour de 7h15 à 19h45, toutes les 30 minutes (clé `schedule` : `15,45 7-19 * * *`, heure de Paris). `max_active_runs=1`, `catchup=False`, pas d'attente, pas d'asset de fin.
 - Run en erreur (un fichier en erreur) : `Chargement_fichiers` échoue, l'archivage n'est pas fait dans ce run ; les fichiers chargés avec succès restent sur le stage et sont archivés au run suivant (le contrôle les voit, le chargement les remet dans les paramètres d'archivage sans les recharger). Ainsi le run en erreur reste en échec et l'alerte part.
@@ -91,11 +92,11 @@ Retour (texte JSON) : `stage`, `fichiers`, `nb_fichiers_stage`, `nb_fichiers_a_c
 - Ne sont jamais dans `archivage` : un fichier en erreur ou annulé, un fichier redéposé, un fichier d'un sous-dossier (`SP_ARCHIVE_LOT` ne prend que les fichiers directs du dossier source), un nom avec un caractère refusé par `SP_ARCHIVE_LOT` (espace, parenthèse, accent… : sinon tout le lot serait refusé). Ces derniers restent sur le stage.
 - Statut : `AUCUN_FICHIER`, `SUCCES`, `SUCCES_AVEC_AVERTISSEMENTS`, `PARTIEL`, `ECHEC`, `SIMULATION_OK`, `SIMULATION_KO`. `P_ERREUR_SI_KO = TRUE` : exception `-20001` sur `PARTIEL` ou `ECHEC`. Autres : `-20003` `P_STAGE` mal formé, `-20005` stage introuvable, `-20006` fichier d'un autre stage.
 
-## 5. Ce que l'archivage direct par SP_ARCHIVE_LOT ne fait pas
+## 5. Archivage en échec
 
-- **Pas d'alerte sur un archivage raté** : `SP_ARCHIVE_LOT` ne lève jamais d'erreur ; `PARTIAL`, `REFUSE` ou `ERREUR` laissent la tâche `Archivage_fichiers` en succès. Le fichier reste sur le stage et il est repris au run suivant ; la trace est dans `T_ARCHIVE_LOG` et dans le XCom de la tâche.
-- **Pas de chemin d'archive dans `LOG_CHARGEMENT_FICHIER`** : il est dans `T_ARCHIVE_LOG`.
-- Solution la plus simple si l'alerte est voulue : une tâche Python de quelques lignes après `Archivage_fichiers`, qui échoue si le `statut` du XCom n'est pas `SUCCESS` (non faite).
+- `SP_ARCHIVE_LOT` ne lève jamais d'erreur : c'est `Verification_archivage` qui fait échouer le run (et part l'alerte) quand le statut n'est pas `SUCCESS`.
+- Le fichier reste sur le stage (en mode `DEPLACE`, rien n'est supprimé au moindre écart) et il est repris au run suivant, sans être rechargé.
+- Le détail est dans `T_ARCHIVE_LOG` et dans le XCom de `Archivage_fichiers` ; le chemin d'archive n'est pas noté dans `LOG_CHARGEMENT_FICHIER`.
 
 ## 6. Mise en place
 
@@ -134,6 +135,6 @@ Chaque passage fait comme le DAG : contrôle (rien à traiter = `RIEN_A_TRAITER`
 
 ## 8. Vérifié, et à vérifier
 
-- DAG importé sous Airflow 3.1.8 et exécuté avec `dag.test()`, procédures simulées, 7 scénarios : run planifié, rien à traiter, manuel, archivage seul (rien à charger), rien à archiver (archivage sauté), fichier en erreur (run en échec, archivage non fait), contrôle en échec.
+- DAG importé sous Airflow 3.1.8 et exécuté avec `dag.test()`, procédures simulées, 8 scénarios : run planifié, rien à traiter, manuel, archivage seul (rien à charger), rien à archiver (archivage sauté), archivage `PARTIAL` (vérification en échec, run en échec), fichier en erreur (run en échec, archivage non fait), contrôle en échec.
 - Pas encore exécuté sur Snowflake : `SHOW STAGES` et `LIST` lus par `RESULT_SCAN`, format de `last_modified`, motif `(.*/)?(...)` dans le `LIST ... PATTERN` de `SP_ARCHIVE_LOT`, booléens passés en texte par le DAG.
 - Heure de Paris : en été, 7h15 à Paris = 6h15 à Tunis.

@@ -2,7 +2,7 @@
 final du run.
 
 Usage : python test_dag_execution_simulee.py <dossier dags> <edm_config.json> <scénario>
-Scénarios : planifie | rien | manuel | archivage_seul | sans_archivage | erreur | echec   (un scénario par processus)
+Scénarios : planifie | rien | manuel | archivage_seul | sans_archivage | archivage_ko | erreur | echec   (un scénario par processus)
 """
 import json, os, sys
 DAGS, CONF, SCENARIO = sys.argv[1:4]
@@ -18,6 +18,7 @@ from edlm_utils.utils.operators import ExecuteurProcedureSnowflake
 
 STAGE = "BD_LEGACY_SDD_C3.ED_UPLOADS.TODO_NOM_DU_STAGE"
 DETECTIONS = {
+    "archivage_ko": {"fichiers": ["clients_20261225.csv"], "nb_fichiers_a_charger": 1, "nb_fichiers_a_archiver": 0},
     "planifie": {"fichiers": ["clients_20261225.csv", "budget_2026_12.xlsx"], "nb_fichiers_a_charger": 2, "nb_fichiers_a_archiver": 0},
     "rien": {"fichiers": [], "nb_fichiers_a_charger": 0, "nb_fichiers_a_archiver": 0, "nb_fichiers_en_erreur_inchanges": 2},
     "archivage_seul": {"fichiers": [], "nb_fichiers_a_charger": 0, "nb_fichiers_a_archiver": 1},
@@ -41,6 +42,8 @@ def faux_execute(self, context):
         statut = "AUCUN_FICHIER" if SCENARIO == "archivage_seul" else "SUCCES"
         return json.dumps({"statut": statut, "archivage": None if SCENARIO == "sans_archivage" else ARCHIVAGE})
     if self.task_id == "Archivage_fichiers":
+        if SCENARIO == "archivage_ko":
+            return json.dumps({"statut": "PARTIAL", "msg": "1 ecart(s) de verification : AUCUN fichier source supprime"})
         return json.dumps({"statut": "SUCCESS", "mode": binds[4], "cible": binds[3], "nb_selectionnes": 2})
     return None
 ExecuteurProcedureSnowflake.execute = faux_execute

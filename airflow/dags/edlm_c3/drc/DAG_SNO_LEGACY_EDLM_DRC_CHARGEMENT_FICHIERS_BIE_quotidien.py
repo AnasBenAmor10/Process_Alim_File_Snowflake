@@ -2,6 +2,7 @@ import json
 
 import pendulum
 
+from airflow.exceptions import AirflowFailException
 from airflow.providers.standard.operators.empty import EmptyOperator
 from airflow.sdk import Param, task
 
@@ -115,7 +116,18 @@ for env in ENVS:
             **snowflake_params,
         )
 
+        @task(task_id="Verification_archivage")
+        def verification_archivage(ti=None):
+            resultat = _lire_json(ti.xcom_pull(task_ids="Archivage_fichiers"))
+            if resultat.get("dry_run"):
+                return resultat
+            if resultat.get("statut") != "SUCCESS":
+                raise AirflowFailException(f"Archivage en echec ({resultat.get('statut')}) : {resultat.get('msg', resultat)}")
+            return resultat
+
+        Verification_archivage = verification_archivage()
+
         start >> Choix_mode >> [Detection_nouveaux_fichiers, Lancement_direct]
         Detection_nouveaux_fichiers >> Fichiers_a_traiter >> Chargement_fichiers
         Lancement_direct >> Chargement_fichiers
-        Chargement_fichiers >> Fichiers_a_archiver >> Archivage_fichiers
+        Chargement_fichiers >> Fichiers_a_archiver >> Archivage_fichiers >> Verification_archivage

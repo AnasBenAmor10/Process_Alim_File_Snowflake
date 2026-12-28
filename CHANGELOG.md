@@ -6,6 +6,7 @@
 - DAG `DAG_SNO_LEGACY_EDLM_DRC_CHARGEMENT_FICHIERS_BIE_quotidien` (dossier `drc/`, variable `var_dag_edlm_drc_chargement_fichiers`), `15,45 7-19 * * *` : contrôle, chargement, puis archivage par un appel direct à la procédure existante `SP_ARCHIVE_LOT` (mode `DEPLACE`). Remplace `..._ED_UPLOADS_CHARGEMENT_FICHIERS_BIE_2h`.
 - `SP_LANCER_CHARGEMENT` ne déplace plus rien : elle rend les paramètres d'archivage (motif des fichiers chargés avec succès encore sur le stage, y compris ceux d'un run précédent).
 - Contrôle : un fichier en erreur n'est repris que s'il a été redéposé (nom, taille et date de dépôt comparés au dernier essai : colonnes `TAILLE_FICHIER_DEPOT`, `DT_DEPOT_FICHIER`).
+- Tâche `Verification_archivage` : le run échoue (alerte) si `SP_ARCHIVE_LOT` ne rend pas `SUCCESS`.
 - Script `ED_UPLOADS_AIRFLOW.sql` et DAG sans commentaires ; explications dans `airflow/README.md`.
 
 **Airflow : contrôle et lancement séparés (25/12/2026, dossier `airflow/`)**
