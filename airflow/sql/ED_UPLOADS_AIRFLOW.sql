@@ -4,23 +4,17 @@
 -- Script à part : sql/01 à sql/07 et SP_CHARGER_FICHIERS ne changent pas. À lancer après eux
 -- (ou après livrable/ED_UPLOADS_SCRIPT_COMPLET.sql). Rejouable.
 --
--- Trois procédures, une par étape du DAG :
+-- Deux procédures, une par tâche Snowflake du DAG :
 --
---   SP_DETECTER_NOUVEAUX_FICHIERS(P_STAGE, P_FORCER)                    -> le contrôle (check)
+--   SP_DETECTER_NOUVEAUX_FICHIERS(P_STAGE, P_FORCER)                     -> le contrôle (check)
 --       Liste le stage et rend, en texte JSON, les fichiers à charger et ceux à archiver seulement.
 --       Ne charge rien, ne déplace rien.
 --
---   SP_LANCER_CHARGEMENT(P_STAGE, P_FICHIERS, P_DRY_RUN, P_ERREUR_SI_KO) -> le chargement
---       Charge les fichiers reçus avec SP_CHARGER_FICHIERS (inchangée) et rend le plan d'archivage :
---       pour chaque fichier chargé avec succès, les paramètres de l'appel à SP_ARCHIVE_LOT.
---       Ne déplace aucun fichier : l'archivage est fait ensuite par le DAG, avec SP_ARCHIVE_LOT.
---
---   SP_BILAN_TRAITEMENT(P_STAGE, P_CHARGEMENT, P_ARCHIVAGES, P_ERREUR_SI_KO) -> le bilan
---       Note dans LOG_CHARGEMENT_FICHIER.CHEMIN_RANGEMENT le résultat de l'archivage de chaque fichier,
---       et fait échouer la tâche Airflow s'il reste un fichier en erreur ou un archivage en échec.
---
--- Archivage : BD_ADM_OPS_TRV_HPRD.SH_PLATFORM_ARCHIVE_C1.SP_ARCHIVE_LOT (procédure existante, non modifiée),
--- mode DEPLACE, un appel par fichier : copie, vérification (présence + taille), puis seulement suppression de la source.
+--   SP_LANCER_CHARGEMENT(P_STAGE, P_FICHIERS, P_DRY_RUN, P_ERREUR_SI_KO, P_PROC_ARCHIVE) -> le traitement
+--       Charge les fichiers reçus avec SP_CHARGER_FICHIERS (inchangée), archive chaque fichier chargé avec succès
+--       en appelant SP_ARCHIVE_LOT (procédure existante, non modifiée, mode DEPLACE : copie, vérification présence +
+--       taille, puis seulement suppression de la source), note le résultat dans LOG_CHARGEMENT_FICHIER, puis lève une
+--       erreur s'il reste un fichier en erreur ou un archivage en échec.
 --
 -- Organisation du stage :
 --   @STAGE/                                   fichiers déposés ; un fichier en erreur y reste
@@ -31,7 +25,7 @@ USE DATABASE BD_LEGACY_SDD_C3;
 USE SCHEMA ED_UPLOADS;
 
 -- Colonnes ajoutées à la table de log existante (sql/01 n'est pas modifié) :
---   CHEMIN_RANGEMENT      chemin d'archive du fichier, ou ECHEC ARCHIVAGE ..., ou NON ARCHIVE ... (SP_BILAN_TRAITEMENT)
+--   CHEMIN_RANGEMENT      chemin d'archive du fichier, ou ECHEC ARCHIVAGE ..., ou NON ARCHIVE ...  (SP_LANCER_CHARGEMENT)
 --   TAILLE_FICHIER_DEPOT  taille du fichier sur le stage au moment du chargement (LIST "size")       (SP_LANCER_CHARGEMENT)
 --   DT_DEPOT_FICHIER      date de dépôt du fichier au moment du chargement (LIST "last_modified", heure de Paris)
 -- Nom + taille + date de dépôt identiques au dernier essai = même fichier (pas redéposé).
@@ -39,8 +33,11 @@ ALTER TABLE ED_UPLOADS.LOG_CHARGEMENT_FICHIER ADD COLUMN IF NOT EXISTS CHEMIN_RA
 ALTER TABLE ED_UPLOADS.LOG_CHARGEMENT_FICHIER ADD COLUMN IF NOT EXISTS TAILLE_FICHIER_DEPOT NUMBER(38,0);
 ALTER TABLE ED_UPLOADS.LOG_CHARGEMENT_FICHIER ADD COLUMN IF NOT EXISTS DT_DEPOT_FICHIER TIMESTAMP_NTZ;
 
--- Version précédente (détection et chargement dans une seule procédure) : remplacée
+-- Versions précédentes : remplacées
 DROP PROCEDURE IF EXISTS ED_UPLOADS.SP_CHARGER_NOUVEAUX_FICHIERS(VARCHAR, BOOLEAN, BOOLEAN, BOOLEAN);
+DROP PROCEDURE IF EXISTS ED_UPLOADS.SP_BILAN_TRAITEMENT(VARCHAR, VARCHAR, VARCHAR, BOOLEAN);
+-- SP_LANCER_CHARGEMENT prend un 5e paramètre (P_PROC_ARCHIVE) : l'ancienne signature à 4 paramètres est supprimée
+DROP PROCEDURE IF EXISTS ED_UPLOADS.SP_LANCER_CHARGEMENT(VARCHAR, VARCHAR, BOOLEAN, BOOLEAN);
 
 -- ---------------------------------------------------------------------
 -- Texte -> expression régulière qui ne reconnaît que ce texte (motif de SP_ARCHIVE_LOT).
@@ -262,7 +259,7 @@ END;
 $$;
 
 -- =====================================================================
--- 2. SP_LANCER_CHARGEMENT : charger les fichiers reçus et préparer leur archivage
+-- 2. SP_LANCER_CHARGEMENT : charger les fichiers reçus, archiver ceux qui sont chargés, faire le bilan
 --
 -- P_FICHIERS, au choix :
 --   - le JSON rendu par SP_DETECTER_NOUVEAUX_FICHIERS (objet avec "fichiers" et "a_archiver") ;
@@ -277,31 +274,41 @@ $$;
 --   1. taille et date de dépôt de chaque fichier à charger (LIST), notées ensuite dans LOG_CHARGEMENT_FICHIER ;
 --   2. SP_CHARGER_FICHIERS (inchangée) avec la liste, P_FORCER = TRUE (la détection, ou la demande explicite, a déjà
 --      décidé ce qui doit être chargé, mode APPEND compris) ;
---   3. hors simulation, plan d'archivage ("archivage" du retour) : chaque fichier CHARGE ou CHARGE_AVEC_AVERTISSEMENT,
---      et chaque fichier de "a_archiver", avec les paramètres de son appel à SP_ARCHIVE_LOT :
---        source  '@BD.SCHEMA.STAGE/<dossier du fichier>/'
---        motif   '(.*/)?<nom exact échappé>'   (ne sélectionne que ce fichier, dans ce dossier)
---        cible   '@BD.SCHEMA.STAGE/<base>archives/AAAAMMJJ/<id_execution>/<sous-dossier du fichier>/'
---      "archivable" = FALSE si le chemin contient un caractère refusé par SP_ARCHIVE_LOT (autre que lettres sans accent,
---      chiffres, _ - . = /) : le fichier reste alors en place (noté NON ARCHIVE par SP_BILAN_TRAITEMENT).
---   Un fichier en erreur n'est jamais archivé. Cette procédure ne déplace aucun fichier.
+--   3. hors simulation, archivage de chaque fichier CHARGE ou CHARGE_AVEC_AVERTISSEMENT, et de chaque fichier de
+--      "a_archiver" : un appel à SP_ARCHIVE_LOT par fichier,
+--        CALL <P_PROC_ARCHIVE>('@BD.SCHEMA.STAGE/<dossier du fichier>/',          -- source
+--                              '(.*/)?<nom exact échappé>',                       -- motif : ce fichier seulement
+--                              NULL,                                              -- pas de filtre de date
+--                              '@BD.SCHEMA.STAGE/<base>archives/AAAAMMJJ/<id_execution>/<sous-dossier>/',  -- cible
+--                              'DEPLACE')
+--      Un fichier en erreur n'est jamais archivé. Résultat noté dans LOG_CHARGEMENT_FICHIER.CHEMIN_RANGEMENT :
+--        SUCCESS                                    -> chemin d'archive du fichier
+--        PARTIAL, AUCUN_FICHIER, REFUSE, ERREUR     -> 'ECHEC ARCHIVAGE (<statut>) vers <cible> : <message>' ; fichier en
+--                                                      place, le contrôle le propose de nouveau à l'archivage au run suivant
+--        chemin avec un caractère refusé par SP_ARCHIVE_LOT (autre que lettres sans accent, chiffres, _ - . = /)
+--                                                   -> 'NON ARCHIVE : ...' ; fichier en place, plus proposé (avertissement)
+--   4. bilan, et avec P_ERREUR_SI_KO : exception -20001 s'il reste un fichier en erreur, sinon -20004 si un archivage
+--      n'est pas SUCCESS (après l'archivage des fichiers chargés : tout est déjà journalisé).
 --
 -- Autres paramètres :
 --   P_STAGE        le même que pour la détection ('BD.SCHEMA.STAGE' ou 'BD.SCHEMA.STAGE/dossier')
---   P_DRY_RUN      TRUE = simulation : contrôles complets, aucune table écrite, plan d'archivage vide
---   P_ERREUR_SI_KO TRUE = exception -20001 si un fichier est en erreur (tout est déjà journalisé).
---                  Le DAG passe FALSE : les fichiers chargés sont archivés d'abord, SP_BILAN_TRAITEMENT lève l'erreur ensuite.
+--   P_DRY_RUN      TRUE = simulation : contrôles complets, aucune table écrite, aucun fichier déplacé
+--   P_ERREUR_SI_KO TRUE = exceptions -20001 / -20004 ci-dessus (la tâche Airflow échoue : alerte)
+--   P_PROC_ARCHIVE nom complet de SP_ARCHIVE_LOT (BD.SCHEMA.PROCEDURE)
+-- Autres exceptions : -20003 P_STAGE mal formé, -20005 stage introuvable, -20006 fichier d'un autre stage,
+--                     -20008 P_PROC_ARCHIVE mal formé.
 --
 -- Retour : VARIANT {statut, simulation, mode (DETECTION | MANUEL), id_execution, nb_fichiers_a_charger, nb_fichiers_charges,
 --                   nb_fichiers_en_erreur, nb_fichiers_annules, nb_fichiers_a_archiver_seulement, nb_fichiers_a_ranger,
---                   nb_fichiers_non_archivables, fichiers_en_erreur: [{fichier, statut}],
---                   archivage: [{fichier, id_execution, source, motif, cible, archivable}], detection, chargement}
+--                   nb_fichiers_non_archivables, nb_archives_ok, nb_archivages_ko, fichiers_en_erreur: [{fichier, statut}],
+--                   archivages_ko: [{fichier, statut, msg}], detection, chargement}
 -- =====================================================================
 CREATE OR REPLACE PROCEDURE SP_LANCER_CHARGEMENT(
     P_STAGE        VARCHAR,
     P_FICHIERS     VARCHAR,
     P_DRY_RUN      BOOLEAN DEFAULT FALSE,
-    P_ERREUR_SI_KO BOOLEAN DEFAULT TRUE
+    P_ERREUR_SI_KO BOOLEAN DEFAULT TRUE,
+    P_PROC_ARCHIVE VARCHAR DEFAULT 'BD_ADM_OPS_TRV_HPRD.SH_PLATFORM_ARCHIVE_C1.SP_ARCHIVE_LOT'
 )
 RETURNS VARIANT
 LANGUAGE SQL
@@ -309,7 +316,9 @@ EXECUTE AS CALLER
 AS
 $$
 DECLARE
-    e_ko          EXCEPTION (-20001, 'SP_LANCER_CHARGEMENT : au moins un fichier en erreur (laisse en place). Voir V_CHARGEMENT_EXECUTION, LOG_CHARGEMENT_FICHIER et LOG_CHARGEMENT_ERREUR (derniere execution).');
+    e_ko          EXCEPTION (-20001, 'SP_LANCER_CHARGEMENT : au moins un fichier en erreur (laisse en place, repris s''il est redepose). Voir V_CHARGEMENT_EXECUTION, LOG_CHARGEMENT_FICHIER et LOG_CHARGEMENT_ERREUR (derniere execution).');
+    e_archivage   EXCEPTION (-20004, 'SP_LANCER_CHARGEMENT : fichiers charges, mais au moins un archivage par SP_ARCHIVE_LOT en echec (fichier laisse en place, archivage repris au prochain run). Voir LOG_CHARGEMENT_FICHIER.CHEMIN_RANGEMENT et T_ARCHIVE_LOG.');
+    e_proc        EXCEPTION (-20008, 'P_PROC_ARCHIVE doit valoir BD.SCHEMA.PROCEDURE (lettres, chiffres, _ $).');
     e_param       EXCEPTION (-20003, 'P_STAGE doit valoir BD.SCHEMA.STAGE ou BD.SCHEMA.STAGE/dossier (sans @, dossier en lettres, chiffres, _ - /).');
     e_fichier     EXCEPTION (-20006, 'SP_LANCER_CHARGEMENT : un fichier demande est sur un autre stage que P_STAGE (donner des chemins relatifs au stage, ou @P_STAGE/chemin).');
 
@@ -346,8 +355,29 @@ DECLARE
     v_archivage   VARIANT;
     v_statut      VARCHAR;
     v_resultat    VARIANT;
+
+    -- Archivage d'un fichier
+    v_sql         VARCHAR;
+    v_src         VARCHAR;
+    v_motif       VARCHAR;
+    v_date        VARCHAR DEFAULT NULL;
+    v_cible       VARCHAR;
+    v_mode_arch   VARCHAR DEFAULT 'DEPLACE';
+    v_fichier     VARCHAR;
+    v_id_rang     VARCHAR;
+    v_retour      VARIANT;
+    v_statut_arch VARCHAR;
+    v_chemin      VARCHAR;
+    v_nb_arch_ok  INTEGER DEFAULT 0;
+    v_nb_arch_ko  INTEGER DEFAULT 0;
+    v_arch_ko     ARRAY DEFAULT ARRAY_CONSTRUCT();
+    rs_archiver   RESULTSET;
 BEGIN
     v_dry := COALESCE(P_DRY_RUN, FALSE);
+
+    IF (NOT REGEXP_LIKE(TRIM(COALESCE(P_PROC_ARCHIVE, '')), '[A-Za-z0-9_$]+[.][A-Za-z0-9_$]+[.][A-Za-z0-9_$]+')) THEN
+        RAISE e_proc;
+    END IF;
 
     -- P_STAGE : BD.SCHEMA.STAGE[/dossier]
     v_saisie := TRIM(LTRIM(TRIM(COALESCE(P_STAGE, '')), '@'));
@@ -453,7 +483,7 @@ BEGIN
         END IF;
 
         -- -------------------------------------------------------------
-        -- 3. Plan d'archivage (jamais en simulation) : un appel à SP_ARCHIVE_LOT par fichier, fait par le DAG
+        -- 3. Archivage (jamais en simulation) : plan, puis un appel à SP_ARCHIVE_LOT par fichier
         --    Seuls les fichiers du dossier traité sont concernés (pas ceux déjà dans archives/ ou _conversion_chgt/)
         -- -------------------------------------------------------------
         v_jour := TO_CHAR(ED_UPLOADS.FN_CHGT_MAINTENANT(), 'YYYYMMDD');
@@ -484,6 +514,55 @@ BEGIN
                    AND NOT STARTSWITH(NOM_FICHIER, :v_archives)
                    AND NOT REGEXP_LIKE(NOM_FICHIER, '(.*/)?_conversion_chgt/.*'));
 
+        -- Fichiers dont le chemin n'est pas accepté par SP_ARCHIVE_LOT : laissés en place, plus proposés à l'archivage
+        UPDATE ED_UPLOADS.LOG_CHARGEMENT_FICHIER l
+           SET CHEMIN_RANGEMENT = 'NON ARCHIVE : nom ou chemin non supporte par SP_ARCHIVE_LOT (lettres sans accent, chiffres, _ - . = / seulement) ; fichier laisse sur le stage'
+          FROM (SELECT f.VALUE:fichier::VARCHAR AS FICHIER, f.VALUE:id_execution::VARCHAR AS ID_EXECUTION
+                  FROM TABLE(FLATTEN(INPUT => :v_archivage)) f
+                 WHERE NOT f.VALUE:archivable::BOOLEAN) a
+         WHERE l.ID_EXECUTION = a.ID_EXECUTION AND l.STAGE = :v_stage AND l.NOM_FICHIER = a.FICHIER;
+
+        -- Un appel à SP_ARCHIVE_LOT par fichier ; elle ne lève pas d'erreur, son statut est lu dans son retour
+        v_sql := 'CALL ' || TRIM(P_PROC_ARCHIVE) || '(?, ?, ?, ?, ?)';
+        rs_archiver := (SELECT f.VALUE:fichier::VARCHAR AS FICHIER, f.VALUE:id_execution::VARCHAR AS ID_EXECUTION,
+                               f.VALUE:source::VARCHAR AS SOURCE, f.VALUE:motif::VARCHAR AS MOTIF,
+                               f.VALUE:cible::VARCHAR AS CIBLE
+                          FROM TABLE(FLATTEN(INPUT => :v_archivage)) f
+                         WHERE f.VALUE:archivable::BOOLEAN
+                         ORDER BY f.INDEX);
+        FOR a IN rs_archiver DO
+            v_fichier := a.FICHIER;
+            v_id_rang := a.ID_EXECUTION;
+            v_src     := a.SOURCE;
+            v_motif   := a.MOTIF;
+            v_cible   := a.CIBLE;
+            BEGIN
+                EXECUTE IMMEDIATE :v_sql USING (v_src, v_motif, v_date, v_cible, v_mode_arch);
+                SELECT $1 INTO :v_retour FROM TABLE(RESULT_SCAN(LAST_QUERY_ID()));
+                -- retour VARIANT (objet) ou texte JSON
+                v_retour := IFF(IS_VARCHAR(v_retour), TRY_PARSE_JSON(v_retour::VARCHAR), v_retour);
+            EXCEPTION
+                WHEN OTHER THEN
+                    v_retour := OBJECT_CONSTRUCT('statut', 'ERREUR', 'msg', LEFT('appel en echec : ' || SQLERRM, 500));
+            END;
+            v_statut_arch := COALESCE(v_retour:statut::VARCHAR, 'ERREUR');
+            IF (v_statut_arch = 'SUCCESS') THEN
+                v_chemin     := RTRIM(v_cible, '/') || '/' || REGEXP_SUBSTR(v_fichier, '[^/]+$');
+                v_nb_arch_ok := v_nb_arch_ok + 1;
+            ELSE
+                v_chemin := LEFT('ECHEC ARCHIVAGE (' || v_statut_arch || ') vers ' || v_cible || ' : '
+                                 || COALESCE(v_retour:msg::VARCHAR,
+                                             IFF(v_statut_arch = 'AUCUN_FICHIER', 'fichier absent du dossier source',
+                                                 'voir T_ARCHIVE_LOG')), 2000);
+                v_nb_arch_ko := v_nb_arch_ko + 1;
+                v_arch_ko    := ARRAY_APPEND(v_arch_ko, OBJECT_CONSTRUCT('fichier', v_fichier, 'statut', v_statut_arch,
+                                                                         'msg', v_chemin));
+            END IF;
+            UPDATE ED_UPLOADS.LOG_CHARGEMENT_FICHIER
+               SET CHEMIN_RANGEMENT = :v_chemin
+             WHERE ID_EXECUTION = :v_id_rang AND STAGE = :v_stage AND NOM_FICHIER = :v_fichier;
+        END FOR;
+
         -- -------------------------------------------------------------
         -- 4. Bilan
         -- -------------------------------------------------------------
@@ -504,7 +583,7 @@ BEGIN
         ELSEIF (v_dry) THEN
             v_statut := COALESCE(v_res:statut::VARCHAR, 'SIMULATION_OK');
         ELSEIF (v_nb_erreur + v_nb_annules = 0) THEN
-            v_statut := IFF(v_nb_avert > 0, 'SUCCES_AVEC_AVERTISSEMENTS', 'SUCCES');
+            v_statut := IFF(v_nb_avert > 0 OR v_nb_arch_ko > 0 OR v_nb_non_arch > 0, 'SUCCES_AVEC_AVERTISSEMENTS', 'SUCCES');
         ELSEIF (v_nb_charges > 0) THEN
             v_statut := 'PARTIEL';
         ELSE
@@ -522,10 +601,12 @@ BEGIN
             'nb_fichiers_a_archiver_seulement', v_nb_a_arch,
             'nb_fichiers_a_ranger', v_nb_ranger,
             'nb_fichiers_non_archivables', v_nb_non_arch,
+            'nb_archives_ok', v_nb_arch_ok,
+            'nb_archivages_ko', v_nb_arch_ko,
             'nb_avertissements', v_nb_avert,
             'nb_lignes_chargees', v_nb_lignes,
             'fichiers_en_erreur', v_en_erreur,
-            'archivage', v_archivage,
+            'archivages_ko', v_arch_ko,
             'detection', IFF(IS_OBJECT(v_json),
                              OBJECT_CONSTRUCT('nb_fichiers_stage', v_json:nb_fichiers_stage,
                                               'nb_fichiers_en_erreur_inchanges', v_json:nb_fichiers_en_erreur_inchanges,
@@ -545,152 +626,15 @@ BEGIN
             RAISE;
     END;
 
-    -- Échec visible côté Airflow, après chargement et journalisation
-    IF (COALESCE(P_ERREUR_SI_KO, TRUE) AND NOT v_dry AND v_statut IN ('PARTIEL', 'ECHEC')) THEN
-        RAISE e_ko;
-    END IF;
-
-    RETURN v_resultat;
-END;
-$$;
-
--- =====================================================================
--- 3. SP_BILAN_TRAITEMENT : résultat de l'archivage et échec si quelque chose reste à corriger
---
--- P_STAGE       le même que pour le chargement
--- P_CHARGEMENT  le retour de SP_LANCER_CHARGEMENT (texte JSON). Vide : la tâche de chargement a échoué (-20007).
--- P_ARCHIVAGES  tableau JSON, un élément par fichier archivable du plan, construit par le DAG :
---                 [{"fichier", "id_execution", "cible", "resultat": <retour de SP_ARCHIVE_LOT, ou null si l'appel a échoué>}]
--- P_ERREUR_SI_KO TRUE = exception -20001 s'il reste un fichier en erreur, -20004 si un archivage n'est pas SUCCESS
---
--- LOG_CHARGEMENT_FICHIER.CHEMIN_RANGEMENT, sur la ligne de l'essai qui a chargé le fichier :
---   SUCCESS                               -> chemin d'archive du fichier
---   PARTIAL, AUCUN_FICHIER, REFUSE, ERREUR, appel en échec
---                                         -> 'ECHEC ARCHIVAGE (<statut>) : <message>' ; le fichier reste en place,
---                                            la détection le propose de nouveau à l'archivage au run suivant
---   chemin non archivable                 -> 'NON ARCHIVE : ...' ; le fichier reste en place et n'est plus proposé
---                                            (à déplacer à la main, ou à renommer puis redéposer). Simple avertissement.
---
--- Retour : VARIANT {statut, statut_chargement, simulation, id_execution, nb_fichiers_en_erreur, nb_archives_ok,
---                   nb_archivages_ko, nb_non_archivables, fichiers_en_erreur, archivages_ko: [{fichier, statut, msg}]}
--- =====================================================================
-CREATE OR REPLACE PROCEDURE SP_BILAN_TRAITEMENT(
-    P_STAGE        VARCHAR,
-    P_CHARGEMENT   VARCHAR,
-    P_ARCHIVAGES   VARCHAR,
-    P_ERREUR_SI_KO BOOLEAN DEFAULT TRUE
-)
-RETURNS VARIANT
-LANGUAGE SQL
-EXECUTE AS CALLER
-AS
-$$
-DECLARE
-    e_ko          EXCEPTION (-20001, 'Au moins un fichier en erreur (laisse en place, repris s''il est redepose). Voir V_CHARGEMENT_EXECUTION, LOG_CHARGEMENT_FICHIER et LOG_CHARGEMENT_ERREUR (derniere execution).');
-    e_archivage   EXCEPTION (-20004, 'Fichiers charges, mais au moins un archivage par SP_ARCHIVE_LOT en echec (fichier laisse en place, archivage repris au prochain run). Voir LOG_CHARGEMENT_FICHIER.CHEMIN_RANGEMENT et T_ARCHIVE_LOG.');
-    e_sans_charg  EXCEPTION (-20007, 'SP_BILAN_TRAITEMENT : pas de resultat de chargement (la tache Chargement_fichiers a echoue, voir son log).');
-
-    v_stage       VARCHAR;
-    v_ch          VARIANT;
-    v_plan        VARIANT;      -- plan d'archivage rendu par SP_LANCER_CHARGEMENT
-    v_arch        VARIANT;
-    v_dry         BOOLEAN;
-    v_nb_erreur   INTEGER DEFAULT 0;
-    v_nb_ok       INTEGER DEFAULT 0;
-    v_nb_ko       INTEGER DEFAULT 0;
-    v_nb_non_arch INTEGER DEFAULT 0;
-    v_ko          VARIANT;
-    v_statut      VARCHAR;
-BEGIN
-    v_stage := UPPER(SPLIT_PART(TRIM(LTRIM(TRIM(COALESCE(P_STAGE, '')), '@')), '/', 1));
-    v_ch    := TRY_PARSE_JSON(NULLIF(TRIM(COALESCE(P_CHARGEMENT, '')), ''));
-    v_arch  := TRY_PARSE_JSON(NULLIF(TRIM(COALESCE(P_ARCHIVAGES, '')), ''));
-    IF (NOT IS_ARRAY(v_arch)) THEN
-        v_arch := ARRAY_CONSTRUCT();
-    END IF;
-
-    IF (NOT IS_OBJECT(v_ch)) THEN
-        RAISE e_sans_charg;
-    END IF;
-    -- Tâche de chargement en dry run Airflow : rien n'a été appelé, rien à noter
-    IF (COALESCE(v_ch:dry_run::BOOLEAN, FALSE)) THEN
-        RETURN OBJECT_CONSTRUCT('statut', 'DRY_RUN_AIRFLOW');
-    END IF;
-    v_dry       := COALESCE(v_ch:simulation::BOOLEAN, FALSE);
-    v_plan      := IFF(IS_ARRAY(v_ch:archivage), v_ch:archivage, ARRAY_CONSTRUCT());
-    v_nb_erreur := COALESCE(v_ch:nb_fichiers_en_erreur::INTEGER, 0) + COALESCE(v_ch:nb_fichiers_annules::INTEGER, 0);
-
-    IF (NOT v_dry) THEN
-        -- Fichiers dont le chemin n'est pas accepté par SP_ARCHIVE_LOT : laissés en place, plus proposés à l'archivage
-        UPDATE ED_UPLOADS.LOG_CHARGEMENT_FICHIER l
-           SET CHEMIN_RANGEMENT = 'NON ARCHIVE : nom ou chemin non supporte par SP_ARCHIVE_LOT (lettres sans accent, chiffres, _ - . = / seulement) ; fichier laisse sur le stage'
-          FROM (SELECT f.VALUE:fichier::VARCHAR AS FICHIER, f.VALUE:id_execution::VARCHAR AS ID_EXECUTION
-                  FROM TABLE(FLATTEN(INPUT => :v_plan)) f
-                 WHERE NOT COALESCE(f.VALUE:archivable::BOOLEAN, FALSE)) a
-         WHERE l.ID_EXECUTION = a.ID_EXECUTION AND l.STAGE = :v_stage AND l.NOM_FICHIER = a.FICHIER;
-
-        -- Résultat de chaque appel à SP_ARCHIVE_LOT
-        CREATE OR REPLACE TEMPORARY TABLE ED_UPLOADS.TMP_CHGT_BILAN AS
-            SELECT f.VALUE:fichier::VARCHAR      AS FICHIER,
-                   f.VALUE:id_execution::VARCHAR AS ID_EXECUTION,
-                   f.VALUE:cible::VARCHAR        AS CIBLE,
-                   -- retour de SP_ARCHIVE_LOT : objet, ou texte JSON
-                   IFF(IS_VARCHAR(f.VALUE:resultat), TRY_PARSE_JSON(f.VALUE:resultat::VARCHAR), f.VALUE:resultat) AS RESULTAT
-              FROM TABLE(FLATTEN(INPUT => :v_arch)) f;
-        CREATE OR REPLACE TEMPORARY TABLE ED_UPLOADS.TMP_CHGT_BILAN_2 AS
-            SELECT FICHIER, ID_EXECUTION,
-                   COALESCE(RESULTAT:statut::VARCHAR, 'APPEL_EN_ECHEC') AS STATUT,
-                   IFF(RESULTAT:statut::VARCHAR = 'SUCCESS',
-                       RTRIM(CIBLE, '/') || '/' || REGEXP_SUBSTR(FICHIER, '[^/]+$'),
-                       LEFT('ECHEC ARCHIVAGE (' || COALESCE(RESULTAT:statut::VARCHAR, 'APPEL_EN_ECHEC') || ') vers '
-                            || COALESCE(CIBLE, '?') || ' : '
-                            || COALESCE(RESULTAT:msg::VARCHAR,
-                                        IFF(RESULTAT IS NULL, 'tache Airflow Archivage_fichier en echec, voir son log',
-                                            IFF(RESULTAT:statut::VARCHAR = 'AUCUN_FICHIER', 'fichier absent du dossier source',
-                                                'voir T_ARCHIVE_LOG'))), 2000)) AS CHEMIN
-              FROM ED_UPLOADS.TMP_CHGT_BILAN;
-
-        UPDATE ED_UPLOADS.LOG_CHARGEMENT_FICHIER l
-           SET CHEMIN_RANGEMENT = b.CHEMIN
-          FROM ED_UPLOADS.TMP_CHGT_BILAN_2 b
-         WHERE l.ID_EXECUTION = b.ID_EXECUTION AND l.STAGE = :v_stage AND l.NOM_FICHIER = b.FICHIER;
-
-        SELECT COUNT_IF(STATUT = 'SUCCESS'), COUNT_IF(STATUT <> 'SUCCESS'),
-               COALESCE(ARRAY_AGG(IFF(STATUT <> 'SUCCESS',
-                                      OBJECT_CONSTRUCT('fichier', FICHIER, 'statut', STATUT, 'msg', CHEMIN), NULL))
-                                  WITHIN GROUP (ORDER BY FICHIER), ARRAY_CONSTRUCT())
-          INTO :v_nb_ok, :v_nb_ko, :v_ko
-          FROM ED_UPLOADS.TMP_CHGT_BILAN_2;
-        DROP TABLE IF EXISTS ED_UPLOADS.TMP_CHGT_BILAN;
-        DROP TABLE IF EXISTS ED_UPLOADS.TMP_CHGT_BILAN_2;
-
-        v_nb_non_arch := COALESCE(v_ch:nb_fichiers_non_archivables::INTEGER, 0);
-    END IF;
-
-    v_statut := CASE WHEN v_dry THEN 'SIMULATION'
-                     WHEN v_nb_erreur > 0 THEN 'ERREUR_CHARGEMENT'
-                     WHEN v_nb_ko > 0 THEN 'ERREUR_ARCHIVAGE'
-                     WHEN v_nb_non_arch > 0 THEN 'SUCCES_AVEC_AVERTISSEMENTS'
-                     ELSE 'SUCCES' END;
-
+    -- Échec visible côté Airflow (alerte), après chargement, archivage et journalisation
     IF (COALESCE(P_ERREUR_SI_KO, TRUE) AND NOT v_dry) THEN
-        IF (v_nb_erreur > 0) THEN
+        IF (v_statut IN ('PARTIEL', 'ECHEC')) THEN
             RAISE e_ko;
-        ELSEIF (v_nb_ko > 0) THEN
+        ELSEIF (v_nb_arch_ko > 0) THEN
             RAISE e_archivage;
         END IF;
     END IF;
 
-    RETURN OBJECT_CONSTRUCT(
-        'statut', v_statut,
-        'statut_chargement', v_ch:statut,
-        'simulation', v_dry,
-        'id_execution', v_ch:id_execution,
-        'nb_fichiers_en_erreur', v_nb_erreur,
-        'fichiers_en_erreur', v_ch:fichiers_en_erreur,
-        'nb_archives_ok', v_nb_ok,
-        'nb_archivages_ko', v_nb_ko,
-        'nb_non_archivables', v_nb_non_arch,
-        'archivages_ko', v_ko);
+    RETURN v_resultat;
 END;
 $$;

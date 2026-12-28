@@ -1,5 +1,5 @@
 -- =====================================================================
--- TESTS AIRFLOW - SP_DETECTER_NOUVEAUX_FICHIERS, SP_LANCER_CHARGEMENT, SP_ARCHIVE_LOT et SP_BILAN_TRAITEMENT :
+-- TESTS AIRFLOW - SP_DETECTER_NOUVEAUX_FICHIERS et SP_LANCER_CHARGEMENT (avec SP_ARCHIVE_LOT) :
 --                 détection, fichier en erreur non redéposé, reprise après redépôt, annulés,
 --                 archivage, nom non archivable, archivage en échec puis repris, forçage, lancement direct
 --
@@ -9,8 +9,8 @@
 -- P_STAGE = '<stage>/tests_detection', elles ne voient donc rien d'autre du stage.
 -- Chaque passage fait comme le DAG (procédure TEST_DET_APPELER) :
 --   sans nom de fichier : détection ; rien à charger ni à archiver -> RIEN_A_TRAITER (le DAG s'arrête là) ;
---   puis lancement avec le JSON de la détection (ou directement avec les noms donnés), P_ERREUR_SI_KO = FALSE ;
---   puis un appel à SP_ARCHIVE_LOT par fichier archivable du plan ; puis SP_BILAN_TRAITEMENT.
+--   puis SP_LANCER_CHARGEMENT avec le JSON de la détection (ou directement avec les noms donnés), qui charge, appelle
+--   SP_ARCHIVE_LOT pour chaque fichier chargé et fait le bilan.
 -- Objets de test : tables TEST_DET_*, procédures TEST_DET_* (supprimées en fin de script),
 -- règles 'TEST DETECTION ...' (supprimées en fin de script).
 -- Lancer le script en entier (Run All), puis lire les résultats de la section 5 : RESULTAT = OK partout.
@@ -23,6 +23,7 @@ SET STAGE_TEST = 'BD_LEGACY_SDD_C3.BSPOC.MON_STAGE_EXISTANT';
 -- Procédure d'archivage (existante)
 SET PROC_ARCHIVE = 'BD_ADM_OPS_TRV_HPRD.SH_PLATFORM_ARCHIVE_C1.SP_ARCHIVE_LOT';
 
+SET PROC_ARCHIVE_KO = (SELECT CURRENT_DATABASE() || '.ED_UPLOADS.TEST_DET_ARCHIVE_KO');
 SET STAGE_TEST_N = (SELECT UPPER(LTRIM(TRIM($STAGE_TEST), '@')));
 SET DOSSIER_TEST = 'tests_detection/';
 SET P_STAGE_TEST = (SELECT $STAGE_TEST_N || '/tests_detection');
@@ -72,10 +73,10 @@ END;
 $$;
 
 -- Fait comme le DAG et rend l'exception éventuelle au lieu de la lever.
---   P_FICHIERS NULL : détection (P_FORCER) ; rien à traiter -> RIEN_A_TRAITER ; sinon lancement avec son JSON
---   P_FICHIERS rempli : lancement direct avec ces noms
---   puis P_PROC_ARCHIVE (SP_ARCHIVE_LOT, ou TEST_DET_ARCHIVE_KO) pour chaque fichier archivable, puis SP_BILAN_TRAITEMENT
---   (P_ERREUR_SI_KO est passé au bilan, comme dans le DAG)
+--   P_FICHIERS NULL : détection (P_FORCER) ; rien à traiter -> RIEN_A_TRAITER (le DAG s'arrête là) ;
+--                     sinon SP_LANCER_CHARGEMENT avec son JSON
+--   P_FICHIERS rempli : SP_LANCER_CHARGEMENT directement avec ces noms
+--   P_PROC_ARCHIVE : SP_ARCHIVE_LOT, ou TEST_DET_ARCHIVE_KO pour simuler un archivage en échec
 CREATE OR REPLACE PROCEDURE ED_UPLOADS.TEST_DET_APPELER(P_STAGE VARCHAR, P_FICHIERS VARCHAR, P_DRY_RUN BOOLEAN,
                                                        P_ERREUR_SI_KO BOOLEAN, P_FORCER BOOLEAN,
                                                        P_PROC_ARCHIVE VARCHAR)
@@ -85,24 +86,9 @@ EXECUTE AS CALLER
 AS
 $$
 DECLARE
-    v_liste     VARCHAR;
-    v_det       VARIANT;
-    v_ch        VARIANT;
-    v_ch_txt    VARCHAR;
-    v_plan      VARIANT;
-    v_res       VARIANT;
-    v_resultats ARRAY DEFAULT ARRAY_CONSTRUCT();
-    v_res_txt   VARCHAR;
-    v_bilan     VARIANT;
-    v_sql       VARCHAR;
-    v_src       VARCHAR;
-    v_motif     VARCHAR;
-    v_date      VARCHAR DEFAULT NULL;
-    v_cible     VARCHAR;
-    v_mode      VARCHAR DEFAULT 'DEPLACE';
-    v_fichier   VARCHAR;
-    v_id        VARCHAR;
-    rs          RESULTSET;
+    v_liste VARCHAR;
+    v_det   VARIANT;
+    v_res   VARIANT;
 BEGIN
     IF (P_FICHIERS IS NULL) THEN
         CALL ED_UPLOADS.SP_DETECTER_NOUVEAUX_FICHIERS(:P_STAGE, :P_FORCER);
@@ -114,35 +100,9 @@ BEGIN
     ELSE
         v_liste := P_FICHIERS;
     END IF;
-
-    CALL ED_UPLOADS.SP_LANCER_CHARGEMENT(:P_STAGE, :v_liste, :P_DRY_RUN, FALSE);
-    SELECT $1 INTO :v_ch FROM TABLE(RESULT_SCAN(LAST_QUERY_ID()));
-    v_plan := v_ch:archivage;
-
-    rs := (SELECT f.VALUE:fichier::VARCHAR AS FICHIER, f.VALUE:id_execution::VARCHAR AS ID_EXECUTION,
-                  f.VALUE:source::VARCHAR AS SOURCE, f.VALUE:motif::VARCHAR AS MOTIF, f.VALUE:cible::VARCHAR AS CIBLE
-             FROM TABLE(FLATTEN(INPUT => :v_plan)) f
-            WHERE f.VALUE:archivable::BOOLEAN
-            ORDER BY f.INDEX);
-    FOR e IN rs DO
-        v_fichier := e.FICHIER;
-        v_id      := e.ID_EXECUTION;
-        v_src     := e.SOURCE;
-        v_motif   := e.MOTIF;
-        v_cible   := e.CIBLE;
-        v_sql := 'CALL ' || P_PROC_ARCHIVE || '(?, ?, ?, ?, ?)';
-        EXECUTE IMMEDIATE :v_sql USING (v_src, v_motif, v_date, v_cible, v_mode);
-        SELECT $1 INTO :v_res FROM TABLE(RESULT_SCAN(LAST_QUERY_ID()));
-        v_resultats := ARRAY_APPEND(v_resultats, OBJECT_CONSTRUCT('fichier', v_fichier, 'id_execution', v_id,
-                                                                  'cible', v_cible, 'resultat', v_res));
-    END FOR;
-
-    v_ch_txt  := TO_JSON(v_ch);
-    v_res_txt := TO_JSON(v_resultats);
-    CALL ED_UPLOADS.SP_BILAN_TRAITEMENT(:P_STAGE, :v_ch_txt, :v_res_txt, :P_ERREUR_SI_KO);
-    SELECT $1 INTO :v_bilan FROM TABLE(RESULT_SCAN(LAST_QUERY_ID()));
-
-    RETURN OBJECT_INSERT(OBJECT_INSERT(v_ch, 'bilan', v_bilan), 'detection_complete', v_det);
+    CALL ED_UPLOADS.SP_LANCER_CHARGEMENT(:P_STAGE, :v_liste, :P_DRY_RUN, :P_ERREUR_SI_KO, :P_PROC_ARCHIVE);
+    SELECT $1 INTO :v_res FROM TABLE(RESULT_SCAN(LAST_QUERY_ID()));
+    RETURN v_res;
 EXCEPTION
     WHEN OTHER THEN
         RETURN OBJECT_CONSTRUCT('statut', 'EXCEPTION', 'sqlcode', SQLCODE, 'message', SQLERRM);
@@ -196,7 +156,7 @@ INSERT INTO ED_UPLOADS.TEST_DET_RESULTATS SELECT 'T04', $1, CURRENT_TIMESTAMP() 
 CALL ED_UPLOADS.TEST_DET_APPELER($P_STAGE_TEST, NULL, FALSE, FALSE, FALSE, $PROC_ARCHIVE);
 INSERT INTO ED_UPLOADS.TEST_DET_RESULTATS SELECT 'T05', $1, CURRENT_TIMESTAMP() FROM TABLE(RESULT_SCAN(LAST_QUERY_ID()));
 
--- T06 : P_FORCER : le fichier en erreur est rechargé quand même ; mode Airflow, le bilan lève -20001
+-- T06 : P_FORCER : le fichier en erreur est rechargé quand même ; mode Airflow : exception -20001
 CALL ED_UPLOADS.TEST_DET_APPELER($P_STAGE_TEST, NULL, FALSE, TRUE, TRUE, $PROC_ARCHIVE);
 INSERT INTO ED_UPLOADS.TEST_DET_RESULTATS SELECT 'T06', $1, CURRENT_TIMESTAMP() FROM TABLE(RESULT_SCAN(LAST_QUERY_ID()));
 
@@ -261,9 +221,9 @@ INSERT INTO ED_UPLOADS.TEST_DET_RESULTATS SELECT 'T14', $1, CURRENT_TIMESTAMP() 
 CALL ED_UPLOADS.TEST_DET_APPELER($P_STAGE_TEST, NULL, FALSE, FALSE, FALSE, $PROC_ARCHIVE);
 INSERT INTO ED_UPLOADS.TEST_DET_RESULTATS SELECT 'T15', $1, CURRENT_TIMESTAMP() FROM TABLE(RESULT_SCAN(LAST_QUERY_ID()));
 
--- T16 : archivage en échec (simulé) : fichier chargé, laissé en place ; mode Airflow, le bilan lève -20004
+-- T16 : archivage en échec (simulé) : fichier chargé, laissé en place ; mode Airflow : exception -20004
 CALL ED_UPLOADS.TEST_DET_DEPOSER($STAGE_TEST_N, 'tests_detection/det_ow_10.csv', 'ID;NOM\n10;Kappa\n');
-CALL ED_UPLOADS.TEST_DET_APPELER($P_STAGE_TEST, NULL, FALSE, TRUE, FALSE, 'ED_UPLOADS.TEST_DET_ARCHIVE_KO');
+CALL ED_UPLOADS.TEST_DET_APPELER($P_STAGE_TEST, NULL, FALSE, TRUE, FALSE, $PROC_ARCHIVE_KO);
 INSERT INTO ED_UPLOADS.TEST_DET_RESULTATS SELECT 'T16', $1, CURRENT_TIMESTAMP() FROM TABLE(RESULT_SCAN(LAST_QUERY_ID()));
 
 -- T17 : run suivant : le fichier n'est pas rechargé, seul l'archivage est refait (et réussit)
@@ -293,7 +253,7 @@ INSERT INTO ED_UPLOADS.TEST_DET_RESULTATS SELECT 'T21', $1, CURRENT_TIMESTAMP() 
 -- 5. Résultats
 -- ---------------------------------------------------------------------
 -- 5.1 Attendu / obtenu par passage : RESULTAT = OK partout (21 lignes)
---     A_CHARGER..ARCHIVER_SEUL : retour de SP_LANCER_CHARGEMENT ; ARCHIVES_OK, NON_ARCH : bilan ;
+--     A_CHARGER..NON_ARCH : retour de SP_LANCER_CHARGEMENT ;
 --     SANS_REGLE, ERR_INCH : détection (NULL en lancement manuel ou en exception)
 WITH ATTENDU (NUM_TEST, CAS, STATUT, A_CHARGER, CHARGES, EN_ERREUR, ANNULES, ARCHIVER_SEUL, ARCHIVES_OK, NON_ARCH,
               SANS_REGLE, ERR_INCH, SQLCODE) AS (
@@ -303,7 +263,7 @@ WITH ATTENDU (NUM_TEST, CAS, STATUT, A_CHARGER, CHARGES, EN_ERREUR, ANNULES, ARC
     ('T03', 'Rien de nouveau',                                                        'RIEN_A_TRAITER', NULL, NULL, NULL, NULL, NULL, NULL, NULL,    1,    0, NULL),
     ('T04', 'Fichier en erreur, reste a la racine',                                   'ECHEC', 1,    0,    1,    0,    0,    0,    0,    1,    0, NULL),
     ('T05', 'Fichier en erreur non redepose : pas recharge',                          'RIEN_A_TRAITER', NULL, NULL, NULL, NULL, NULL, NULL, NULL,    1,    1, NULL),
-    ('T06', 'P_FORCER : recharge, bilan en mode Airflow : exception -20001',          'EXCEPTION', NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,-20001),
+    ('T06', 'P_FORCER : recharge, mode Airflow : exception -20001',                    'EXCEPTION', NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,-20001),
     ('T07', 'Nouveau fichier charge seul, fichier en erreur saute',                   'SUCCES', 1,    1,    0,    0,    0,    1,    0,    1,    1, NULL),
     ('T08', 'Fichier en erreur redepose corrige : recharge et archive',               'SUCCES', 1,    1,    0,    0,    0,    1,    0,    1,    0, NULL),
     ('T09', 'P_FORCER : deja charge, recharge quand meme',                            'SUCCES', 1,    1,    0,    0,    0,    1,    0,    1,    0, NULL),
@@ -311,9 +271,9 @@ WITH ATTENDU (NUM_TEST, CAS, STATUT, A_CHARGER, CHARGES, EN_ERREUR, ANNULES, ARC
     ('T11', 'Annule repris seul, erreur non redeposee sautee',                        'SUCCES', 1,    1,    0,    0,    0,    1,    0,    1,    1, NULL),
     ('T12', 'APPEND, meme nom redepose : recharge',                                   'SUCCES', 1,    1,    0,    0,    0,    1,    0,    1,    1, NULL),
     ('T13', 'Deja charge, archivage a reprendre : archive sans recharger',            'SUCCES', 0,    0,    0,    0,    1,    1,    0,    1,    1, NULL),
-    ('T14', 'Nom non supporte par SP_ARCHIVE_LOT : charge, laisse en place',          'SUCCES', 1,    1,    0,    0,    0,    0,    1,    1,    1, NULL),
+    ('T14', 'Nom non supporte par SP_ARCHIVE_LOT : charge, laisse en place',          'SUCCES_AVEC_AVERTISSEMENTS', 1,    1,    0,    0,    0,    0,    1,    1,    1, NULL),
     ('T15', 'Fichier non archivable : plus propose',                                  'RIEN_A_TRAITER', NULL, NULL, NULL, NULL, NULL, NULL, NULL,    1,    1, NULL),
-    ('T16', 'Archivage en echec : bilan en mode Airflow : exception -20004',          'EXCEPTION', NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,-20004),
+    ('T16', 'Archivage en echec : mode Airflow : exception -20004',                    'EXCEPTION', NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,-20004),
     ('T17', 'Run suivant : archivage refait sans recharger',                          'SUCCES', 0,    0,    0,    0,    1,    1,    0,    1,    1, NULL),
     ('T18', 'P_STAGE mal forme : exception -20003',                                   'EXCEPTION', NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,-20003),
     ('T19', 'Lancement manuel d''un fichier, sans detection',                         'SUCCES', 1,    1,    0,    0,    0,    1,    0, NULL, NULL, NULL),
@@ -321,8 +281,7 @@ WITH ATTENDU (NUM_TEST, CAS, STATUT, A_CHARGER, CHARGES, EN_ERREUR, ANNULES, ARC
     ('T21', 'Lancement avec une liste vide',                                          'AUCUN_FICHIER', 0,    0,    0,    0,    0,    0,    0, NULL, NULL, NULL)
 ),
 OBTENU AS (
-    SELECT NUM_TEST, RESULTAT,
-           COALESCE(RESULTAT:detection, RESULTAT:detection_complete) AS DET
+    SELECT NUM_TEST, RESULTAT, RESULTAT:detection AS DET
       FROM ED_UPLOADS.TEST_DET_RESULTATS
 )
 SELECT a.NUM_TEST, a.CAS, a.STATUT AS STATUT_ATTENDU, o.RESULTAT:statut::VARCHAR AS STATUT_OBTENU,
@@ -332,9 +291,9 @@ SELECT a.NUM_TEST, a.CAS, a.STATUT AS STATUT_ATTENDU, o.RESULTAT:statut::VARCHAR
            AND EQUAL_NULL(o.RESULTAT:nb_fichiers_en_erreur::NUMBER, a.EN_ERREUR)
            AND EQUAL_NULL(o.RESULTAT:nb_fichiers_annules::NUMBER, a.ANNULES)
            AND EQUAL_NULL(o.RESULTAT:nb_fichiers_a_archiver_seulement::NUMBER, a.ARCHIVER_SEUL)
-           AND EQUAL_NULL(o.RESULTAT:bilan:nb_archives_ok::NUMBER, a.ARCHIVES_OK)
-           AND EQUAL_NULL(o.RESULTAT:bilan:nb_non_archivables::NUMBER, a.NON_ARCH)
-           AND COALESCE(o.RESULTAT:bilan:nb_archivages_ko::NUMBER, 0) = 0
+           AND EQUAL_NULL(o.RESULTAT:nb_archives_ok::NUMBER, a.ARCHIVES_OK)
+           AND EQUAL_NULL(o.RESULTAT:nb_fichiers_non_archivables::NUMBER, a.NON_ARCH)
+           AND COALESCE(o.RESULTAT:nb_archivages_ko::NUMBER, 0) = 0
            AND EQUAL_NULL(o.DET:nb_fichiers_sans_regle::NUMBER, a.SANS_REGLE)
            AND EQUAL_NULL(o.DET:nb_fichiers_en_erreur_inchanges::NUMBER, a.ERR_INCH)
            AND EQUAL_NULL(o.RESULTAT:sqlcode::NUMBER, a.SQLCODE), 'OK', 'KO') AS RESULTAT,

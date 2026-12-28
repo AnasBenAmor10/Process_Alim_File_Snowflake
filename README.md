@@ -39,7 +39,7 @@ Le tableau complet des contrôles et des codes d'anomalie est dans [`docs/MECANI
 | [`sql/06_migration_v1.sql`](sql/06_migration_v1.sql) | Reprise des règles et de l'historique de la version 1 |
 | [`sql/07_regles_fichiers_edlm.sql`](sql/07_regles_fichiers_edlm.sql) | Règles des fichiers sources EDLM (55 tables ED_UPLOADS, rapprochement du 24/12/2026) ; points à valider dans [`docs/REGLES_EDLM_A_VALIDER.md`](docs/REGLES_EDLM_A_VALIDER.md) |
 | [`tests/`](tests) | Jeu de test prêt à lancer : 26 fichiers d'exemple (25 cas), le script attendu / obtenu, et [`tests/CAS_DE_TEST.md`](tests/CAS_DE_TEST.md) (résultat attendu de chaque cas, comment lancer) |
-| [`airflow/`](airflow) | Chargement automatique par Airflow, à part du mécanisme : procédures `SP_DETECTER_NOUVEAUX_FICHIERS` (contrôle des nouveaux fichiers), `SP_LANCER_CHARGEMENT` (chargement) et `SP_BILAN_TRAITEMENT` (bilan), archivage par `SP_ARCHIVE_LOT`, DAG EDLM C3 toutes les 30 minutes et tests ; voir [`airflow/README.md`](airflow/README.md) |
+| [`airflow/`](airflow) | Chargement automatique par Airflow, à part du mécanisme : procédures `SP_DETECTER_NOUVEAUX_FICHIERS` (contrôle des nouveaux fichiers) et `SP_LANCER_CHARGEMENT` (chargement, archivage par `SP_ARCHIVE_LOT`, bilan), DAG EDLM C3 `DAG_SNO_LEGACY_EDLM_DRC_CHARGEMENT_FICHIERS_BIE_quotidien` (toutes les 30 minutes) et tests ; voir [`airflow/README.md`](airflow/README.md) |
 | [`CHANGELOG.md`](CHANGELOG.md) | Changements par rapport à la version 1 |
 
 ## Appel

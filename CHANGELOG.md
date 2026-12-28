@@ -2,18 +2,17 @@
 
 ## Version 3 (branche feature/simplification-table-parametres)
 
-**Airflow : archivage par SP_ARCHIVE_LOT, run toutes les 30 minutes (28/12/2026, dossier `airflow/`)**
-- Archivage fait par la procédure existante `BD_ADM_OPS_TRV_HPRD.SH_PLATFORM_ARCHIVE_C1.SP_ARCHIVE_LOT` (mode `DEPLACE`, un appel par fichier chargé avec succès), à la place de `COPY FILES` + `REMOVE` dans `SP_LANCER_CHARGEMENT`. `SP_LANCER_CHARGEMENT` ne déplace plus rien : elle rend le plan d'archivage.
-- Nouvelle procédure `SP_BILAN_TRAITEMENT` : note le résultat de l'archivage dans `CHEMIN_RANGEMENT` et fait échouer le run s'il reste un fichier en erreur (`-20001`) ou un archivage en échec (`-20004`).
+**Airflow : archivage par SP_ARCHIVE_LOT, DAG DRC toutes les 30 minutes (28/12/2026, dossier `airflow/`)**
+- `SP_LANCER_CHARGEMENT` charge les fichiers, puis appelle elle-même la procédure existante `BD_ADM_OPS_TRV_HPRD.SH_PLATFORM_ARCHIVE_C1.SP_ARCHIVE_LOT` (mode `DEPLACE`, un appel par fichier chargé avec succès) à la place de `COPY FILES` + `REMOVE`, note le résultat dans `CHEMIN_RANGEMENT`, puis échoue s'il reste un fichier en erreur (`-20001`) ou un archivage en échec (`-20004`). Nouveau paramètre `P_PROC_ARCHIVE` (nom complet de `SP_ARCHIVE_LOT`) ; l'ancienne signature à 4 paramètres est supprimée.
 - Contrôle : un fichier en erreur n'est repris que s'il a été redéposé (nom, taille et date de dépôt comparés au dernier essai, colonnes `TAILLE_FICHIER_DEPOT` et `DT_DEPOT_FICHIER` ajoutées à `LOG_CHARGEMENT_FICHIER`) ; un fichier annulé est toujours repris.
 - Un nom refusé par `SP_ARCHIVE_LOT` (espace, parenthèse, accent) : fichier chargé, laissé en place, noté `NON ARCHIVE`, plus proposé.
-- DAG renommé `DAG_SNO_LEGACY_EDLM_ED_UPLOADS_CHARGEMENT_FICHIERS_BIE_30min` : `15,45 7-19 * * *` (7h15 à 19h45), rien à traiter = arrêt du run en succès ; tâches `Fichiers_a_traiter`, `Liste_archivage`, `Archivage_fichier` (mappée), `Resultats_archivage`, `Bilan_traitement`.
-- Jeu de test Snowflake refait (21 passages, avec le vrai `SP_ARCHIVE_LOT`) ; exécution simulée du DAG en 6 scénarios.
+- DAG renommé `DAG_SNO_LEGACY_EDLM_DRC_CHARGEMENT_FICHIERS_BIE_quotidien`, rangé dans `drc/`, variable `var_dag_edlm_drc_chargement_fichiers` : `15,45 7-19 * * *` (7h15 à 19h45) ; 6 tâches, un seul `CALL` de chargement ; rien à traiter = arrêt du run en succès.
+- Jeu de test Snowflake refait (21 passages, avec le vrai `SP_ARCHIVE_LOT`) ; exécution simulée du DAG en 5 scénarios.
 
 **Airflow : contrôle et lancement séparés (25/12/2026, dossier `airflow/`)**
 - Scripts du mécanisme (`sql/01` à `sql/07`, `livrable/`) et `SP_CHARGER_FICHIERS` inchangés ; tout ce qui sert à Airflow est dans `airflow/`.
 - `airflow/sql/ED_UPLOADS_AIRFLOW.sql` : `SP_DETECTER_NOUVEAUX_FICHIERS(P_STAGE, P_FORCER)` liste la racine du stage et rend en JSON les fichiers à charger (jamais chargés, en erreur au dernier passage, ou redéposés) ; `SP_LANCER_CHARGEMENT(P_STAGE, P_FICHIERS, P_DRY_RUN, P_ERREUR_SI_KO)` charge ces fichiers, ou des noms donnés à la main, avec `SP_CHARGER_FICHIERS`, puis archive les fichiers chargés dans `archives/AAAAMMJJ/<id_execution>/`. Un fichier en erreur reste à la racine. Colonne `CHEMIN_RANGEMENT` ajoutée à `LOG_CHARGEMENT_FICHIER` par ce script.
-- DAG `DAG_SNO_LEGACY_EDLM_ED_UPLOADS_CHARGEMENT_FICHIERS_BIE_2h` : contrôle puis lancement toutes les 2 heures ; en lancement manuel avec des noms de fichiers, pas de contrôle. Jeu de test Snowflake de 16 passages et contrôles du DAG sous Airflow 3.1.8.
+- DAG `DAG_SNO_LEGACY_EDLM_ED_UPLOADS_CHARGEMENT_FICHIERS_BIE_2h` (remplacé le 28/12) : contrôle puis lancement toutes les 2 heures ; en lancement manuel avec des noms de fichiers, pas de contrôle. Jeu de test Snowflake de 16 passages et contrôles du DAG sous Airflow 3.1.8.
 
 **Schéma ED_UPLOADS**
 - Tout le mécanisme passe de `BD_LEGACY_SDD_C3.BSPOC` à `BD_LEGACY_SDD_C3.ED_UPLOADS` : table de règles, logs, vue, fonctions, procédures, tables temporaires de session. Une `TABLE_CIBLE` sans schéma va désormais dans `ED_UPLOADS`.

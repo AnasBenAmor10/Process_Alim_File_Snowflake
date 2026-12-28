@@ -1,18 +1,19 @@
 {
-  "var_dag_edlm_ed_uploads_chargement_fichiers": {
+  "var_dag_edlm_drc_chargement_fichiers": {
     "stream": "edlm",
     "schedule": "15,45 7-19 * * *",
     "schema": "ED_UPLOADS",
     "stage": {
       "c3": "BD_LEGACY_SDD_C3.ED_UPLOADS.TODO_NOM_DU_STAGE"
     },
+    "procedure_archivage": {
+      "c3": "BD_ADM_OPS_TRV_HPRD.SH_PLATFORM_ARCHIVE_C1.SP_ARCHIVE_LOT"
+    },
     "dry_run": {
       "dag": false,
       "tasks": {
         "Detection_nouveaux_fichiers": false,
-        "Chargement_fichiers": false,
-        "Archivage_fichier": false,
-        "Bilan_traitement": false
+        "Chargement_fichiers": false
       }
     },
     "default_args": {
