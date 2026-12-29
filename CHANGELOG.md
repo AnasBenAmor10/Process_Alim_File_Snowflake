@@ -2,6 +2,9 @@
 
 ## Version 3 (branche feature/simplification-table-parametres)
 
+**Noms avec suffixe de copie (29/12/2026)**
+- Fonction `FN_CHGT_NOM_SANS_COPIE` (`sql/04`, `livrable/`) : un fichier comme `..._202611 1.xlsx` ou `..._202611 (1).xlsx` trouve sa règle sans changer le motif, dans `SP_CHARGER_FICHIERS` et dans le contrôle. Chargé sous son vrai nom, pas archivé (espace refusé par `SP_ARCHIVE_LOT`). Tests T22 et T23.
+
 **Airflow : DAG DRC toutes les 30 minutes, archivage par SP_ARCHIVE_LOT (28/12/2026, dossier `airflow/`)**
 - DAG `DAG_SNO_LEGACY_EDLM_DRC_CHARGEMENT_FICHIERS_BIE_quotidien` (dossier `drc/`, variable `var_dag_edlm_drc_chargement_fichiers`), `15,45 7-19 * * *` : contrôle, chargement, puis archivage par un appel direct à la procédure existante `SP_ARCHIVE_LOT` (mode `DEPLACE`). Remplace `..._ED_UPLOADS_CHARGEMENT_FICHIERS_BIE_2h`.
 - `SP_LANCER_CHARGEMENT` ne déplace plus rien : elle rend les paramètres d'archivage (motif des fichiers chargés avec succès encore sur le stage, y compris ceux d'un run précédent).

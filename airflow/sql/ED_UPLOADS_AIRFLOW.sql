@@ -109,7 +109,8 @@ BEGIN
                   LEFT JOIN ED_UPLOADS.META_CHARGEMENT_FICHIER r
                          ON COALESCE(r.ACTIF, TRUE)
                         AND UPPER(LTRIM(TRIM(r.NOM_STAGE), '@')) = :v_stage
-                        AND REGEXP_LIKE(l.NOM_FICHIER, r.PATTERN_FICHIER)
+                        AND (REGEXP_LIKE(l.NOM_FICHIER, r.PATTERN_FICHIER)
+                             OR REGEXP_LIKE(ED_UPLOADS.FN_CHGT_NOM_SANS_COPIE(l.NOM_FICHIER), r.PATTERN_FICHIER))
                  WHERE NOT l.EXCLU
                  GROUP BY l.NOM_FICHIER, l.TAILLE, l.DT_DEPOT
             ),
