@@ -1290,13 +1290,6 @@ $$;
 USE DATABASE BD_LEGACY_SDD_C3;
 USE SCHEMA ED_UPLOADS;
 
-CREATE OR REPLACE FUNCTION FN_CHGT_NOM_SANS_COPIE(P_NOM VARCHAR)
-RETURNS VARCHAR
-AS
-$$
-    REGEXP_REPLACE(P_NOM, '( +[0-9]+| *[(][0-9]+[)])([.][^./]+)$', '\\2')
-$$;
-
 -- ---------------------------------------------------------------------
 -- SP_CHGT_NETTOYER_CONVERSIONS : supprime les CSV temporaires issus des XLSX d'une exécution
 -- (sous-dossier _conversion_chgt/<id_execution>/ de chaque stage source). Lit la table de session
@@ -1469,8 +1462,7 @@ BEGIN
                       LEFT JOIN ED_UPLOADS.META_CHARGEMENT_FICHIER r
                              ON COALESCE(r.ACTIF, TRUE)
                             AND UPPER(LTRIM(TRIM(r.NOM_STAGE), '@')) = t.STAGE
-                            AND (REGEXP_LIKE(t.NOM_FICHIER, r.PATTERN_FICHIER)
-                                 OR REGEXP_LIKE(ED_UPLOADS.FN_CHGT_NOM_SANS_COPIE(t.NOM_FICHIER), r.PATTERN_FICHIER))) x
+                            AND REGEXP_LIKE(t.NOM_FICHIER, r.PATTERN_FICHIER)) x
               LEFT JOIN (SELECT DISTINCT STAGE, NOM_FICHIER, TABLE_CIBLE
                            FROM ED_UPLOADS.LOG_CHARGEMENT_FICHIER
                           WHERE STATUT IN ('CHARGE', 'CHARGE_AVEC_AVERTISSEMENT')) d

@@ -82,8 +82,6 @@ Liste le stage, ne charge rien, ne déplace rien. Garde les fichiers qui ont une
 
 « Même fichier » : même nom, même taille et même date de dépôt (`LIST`) que lors du dernier essai (`TAILLE_FICHIER_DEPOT`, `DT_DEPOT_FICHIER`, notées par le chargement). `P_FORCER = TRUE` : tous les fichiers présents qui ont une règle sont à charger. Un fichier `NON_RECONNU` ou `AMBIGU` dont la règle a été corrigée sans redépôt : lancement manuel ou `forcer`.
 
-Suffixe de copie : un nom comme `EXPORT_CONCENTRATEUR_PRIORITE_202611 1.xlsx` ou `... (1).xlsx` trouve sa règle sans changer le motif. Si le nom ne correspond à aucun `PATTERN_FICHIER`, la règle est cherchée aussi avec le nom sans ce suffixe (espace et chiffres, ou chiffres entre parenthèses, juste avant l'extension), dans le contrôle comme dans `SP_CHARGER_FICHIERS` (fonction `FN_CHGT_NOM_SANS_COPIE`, `sql/04`). Le fichier est chargé sous son vrai nom. Comme son nom contient un espace, `SP_ARCHIVE_LOT` le refuserait : il n'est pas archivé et reste sur le stage, noté chargé, sans être rechargé ni faire échouer `Verification_archivage`.
-
 Retour (texte JSON) : `stage`, `fichiers`, `nb_fichiers_stage`, `nb_fichiers_a_charger`, `nb_fichiers_a_archiver`, `nb_fichiers_en_erreur_inchanges`, `fichiers_en_erreur_inchanges`, `nb_fichiers_sans_regle`, `fichiers_sans_regle`.
 
 ## 4. Le chargement : `SP_LANCER_CHARGEMENT(P_STAGE, P_FICHIERS, P_DRY_RUN, P_ERREUR_SI_KO)`
@@ -102,9 +100,9 @@ Retour (texte JSON) : `stage`, `fichiers`, `nb_fichiers_stage`, `nb_fichiers_a_c
 
 ## 6. Mise en place
 
-1. Snowflake : `sql/01` à `sql/04` (ou `livrable/ED_UPLOADS_SCRIPT_COMPLET.sql`) en place, `sql/04` relancé depuis le 29/12 (fonction `FN_CHGT_NOM_SANS_COPIE`), puis `airflow/sql/ED_UPLOADS_AIRFLOW.sql`.
+1. Snowflake : `sql/01` à `sql/04` (ou `livrable/ED_UPLOADS_SCRIPT_COMPLET.sql`) déjà en place, puis `airflow/sql/ED_UPLOADS_AIRFLOW.sql`.
 2. Droits du rôle Airflow : `READ` et `WRITE` sur le stage, `SHOW STAGES` sur son schéma, `USAGE` sur `SP_ARCHIVE_LOT`, `INSERT` sur `T_ARCHIVE_LOG`.
-3. Test : `airflow/tests/tests_detection_et_lancement.sql` avec ton stage dans `SET STAGE_TEST` ; `RESULTAT = OK` sur les 23 lignes.
+3. Test : `airflow/tests/tests_detection_et_lancement.sql` avec ton stage dans `SET STAGE_TEST` ; `RESULTAT = OK` sur les 21 lignes.
 4. Airflow : le DAG dans `dags/edlm_c3/drc/`, la clé `var_dag_edlm_drc_chargement_fichiers` ajoutée au `variables.json` de `drc`, `stage.c3` renseigné. Supprimer `DAG_SNO_LEGACY_EDLM_ED_UPLOADS_CHARGEMENT_FICHIERS_BIE_2h` et `var_dag_edlm_ed_uploads_chargement_fichiers` s'ils ont été déployés.
 
 ## 7. Jeu de test Snowflake
@@ -134,11 +132,9 @@ Chaque passage fait comme le DAG : contrôle (rien à traiter = `RIEN_A_TRAITER`
 | T19 | Lancement manuel d'un fichier | `SUCCES`, archivé |
 | T20 | Fichier d'un autre stage | exception `-20006` |
 | T21 | Liste vide | `AUCUN_FICHIER` |
-| T22 | Suffixe ` 1` et ` (1)` avec un motif strict : chargés, pas archivés | `SUCCES` |
-| T23 | Ces fichiers ne sont plus proposés | `RIEN_A_TRAITER` |
 
 ## 8. Vérifié, et à vérifier
 
 - DAG importé sous Airflow 3.1.8 et exécuté avec `dag.test()`, procédures simulées, 8 scénarios : run planifié, rien à traiter, manuel, archivage seul (rien à charger), rien à archiver (archivage sauté), archivage `PARTIAL` (vérification en échec, run en échec), fichier en erreur (run en échec, archivage non fait), contrôle en échec.
-- Pas encore exécuté sur Snowflake : xlsx dont le nom contient un espace (conversion), `SHOW STAGES` et `LIST` lus par `RESULT_SCAN`, format de `last_modified`, motif `(.*/)?(...)` dans le `LIST ... PATTERN` de `SP_ARCHIVE_LOT`, booléens passés en texte par le DAG.
+- Pas encore exécuté sur Snowflake : `SHOW STAGES` et `LIST` lus par `RESULT_SCAN`, format de `last_modified`, motif `(.*/)?(...)` dans le `LIST ... PATTERN` de `SP_ARCHIVE_LOT`, booléens passés en texte par le DAG.
 - Heure de Paris : en été, 7h15 à Paris = 6h15 à Tunis.
